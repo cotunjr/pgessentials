@@ -1,0 +1,290 @@
+//! UI strings, one table per language, plus rendering of core errors.
+
+use pgessentials_core::Error;
+use pgessentials_core::error::ArchiveProblem;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    Tr,
+}
+
+impl Lang {
+    /// From a saved choice (`"en"`/`"tr"`), else the OS locale.
+    pub fn detect(saved: Option<&str>) -> Self {
+        let code = saved
+            .map(str::to_string)
+            .or_else(sys_locale::get_locale)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if code.starts_with("tr") {
+            Lang::Tr
+        } else {
+            Lang::En
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Tr => "tr",
+        }
+    }
+
+    pub fn s(self) -> &'static S {
+        match self {
+            Lang::En => &EN,
+            Lang::Tr => &TR,
+        }
+    }
+
+    pub fn is_tr(self) -> bool {
+        self == Lang::Tr
+    }
+}
+
+/// Tells gpui-component which language to use for its own strings
+/// (it falls back to English for languages it does not ship).
+pub fn apply_component_locale(lang: Lang) {
+    gpui_kit::component::set_locale(lang.code());
+}
+
+macro_rules! strings {
+    ($($key:ident: $en:expr, $tr:expr;)*) => {
+        pub struct S { $(pub $key: &'static str,)* }
+        pub static EN: S = S { $($key: $en,)* };
+        pub static TR: S = S { $($key: $tr,)* };
+    };
+}
+
+strings! {
+    host: "Host", "Sunucu";
+    port: "Port", "Port";
+    user: "User", "Kullanıcı";
+    password: "Password", "Parola";
+    database: "Database", "Veritabanı";
+    connect: "Connect", "Bağlan";
+    disconnect: "Disconnect", "Bağlantıyı kes";
+    connecting: "Connecting…", "Bağlanıyor…";
+    connected_to: "Connected: {0} (PostgreSQL {1})", "Bağlı: {0} (PostgreSQL {1})";
+    not_connected: "Not connected", "Bağlı değil";
+    databases: "Databases", "Veritabanları";
+    refresh: "Refresh", "Yenile";
+    size: "Size", "Boyut";
+    sessions: "Sessions", "Oturum";
+    owner: "Owner", "Sahip";
+    encoding: "Encoding", "Kodlama";
+    overview: "Overview", "Genel";
+    select_database: "Select a database on the left.", "Soldan bir veritabanı seçin.";
+    no_databases: "No databases.", "Veritabanı yok.";
+    unknown: "unknown", "bilinmiyor";
+    tools: "Client tools", "İstemci araçları";
+    tools_none: "pg_dump/psql not found: backup and restore are disabled. Choose the PostgreSQL bin folder.",
+        "pg_dump/psql bulunamadı: yedek ve geri yükleme kapalı. PostgreSQL bin klasörünü seçin.";
+    tools_too_old: "Client tools {0} are older than the server ({1}). Backup and restore need version {1} or newer.",
+        "İstemci araçları {0}, sunucudan ({1}) eski. Yedek ve geri yükleme için {1} veya daha yeni sürüm gerekir.";
+    choose_folder: "Choose folder…", "Klasör seç…";
+    tools_folder_invalid: "No pg_dump/psql in that folder.", "Bu klasörde pg_dump/psql yok.";
+    open_log: "Open log", "Logu aç";
+    password_prompt: "The server asks for a password. Enter it and connect again.",
+        "Sunucu parola istiyor. Parolayı girip yeniden bağlanın.";
+}
+
+/// Replaces `{0}`, `{1}`, ... with `args`.
+pub fn fmt(template: &str, args: &[&str]) -> String {
+    let mut out = template.to_string();
+    for (i, a) in args.iter().enumerate() {
+        out = out.replace(&format!("{{{i}}}"), a);
+    }
+    out
+}
+
+/// A user-facing message for a core error.
+pub fn error_text(lang: Lang, e: &Error) -> String {
+    let tr = lang.is_tr();
+    let pick = |en: &str, trs: &str| if tr { trs.to_string() } else { en.to_string() };
+    match e {
+        Error::InvalidName => pick(
+            "Invalid name. Use lower-case letters, digits and _, starting with a letter or _ (max 63).",
+            "Geçersiz ad. Küçük harf, rakam ve _ kullanın; harf veya _ ile başlasın (en çok 63).",
+        ),
+        Error::DatabaseExists(n) => {
+            if tr {
+                format!("{n} veritabanı zaten var.")
+            } else {
+                format!("Database {n} already exists.")
+            }
+        }
+        Error::DatabaseNotFound(n) => {
+            if tr {
+                format!("{n} veritabanı yok.")
+            } else {
+                format!("Database {n} does not exist.")
+            }
+        }
+        Error::NameMismatch => pick("The typed name does not match.", "Yazılan ad eşleşmiyor."),
+        Error::PasswordRequired => {
+            pick("The server asks for a password.", "Sunucu parola istiyor.")
+        }
+        Error::BadPassword => pick("Wrong password (28P01).", "Parola hatalı (28P01)."),
+        Error::Unreachable { host, port, .. } => {
+            if tr {
+                format!(
+                    "{host}:{port} sunucusuna ulaşılamadı. Olası nedenler: PostgreSQL servisi durmuş, güvenlik duvarı engelliyor ya da pg_hba.conf bu bağlantıya izin vermiyor."
+                )
+            } else {
+                format!(
+                    "Cannot reach {host}:{port}. Likely causes: the PostgreSQL service is stopped, a firewall blocks the port, or pg_hba.conf does not allow this connection."
+                )
+            }
+        }
+        Error::Postgres {
+            code,
+            message,
+            position,
+        } => {
+            let pos = position
+                .map(|p| {
+                    if tr {
+                        format!(", konum {p}")
+                    } else {
+                        format!(", position {p}")
+                    }
+                })
+                .unwrap_or_default();
+            format!("{message} (SQLSTATE {code}{pos})")
+        }
+        Error::Connection(m) => {
+            if tr {
+                format!("Bağlantı hatası: {m}")
+            } else {
+                format!("Connection error: {m}")
+            }
+        }
+        Error::ToolsMissing => lang.s().tools_none.to_string(),
+        Error::ToolsTooOld { tools, server } => fmt(
+            lang.s().tools_too_old,
+            &[&tools.to_string(), &server.to_string()],
+        ),
+        Error::ToolFailed {
+            tool,
+            code,
+            stderr_tail,
+        } => {
+            let code = code.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
+            if tr {
+                format!("{tool} başarısız oldu (çıkış kodu {code}).\n{stderr_tail}")
+            } else {
+                format!("{tool} failed (exit code {code}).\n{stderr_tail}")
+            }
+        }
+        Error::Cancelled => pick("Cancelled.", "İptal edildi."),
+        Error::NotEnoughSpace {
+            path,
+            needed,
+            available,
+        } => {
+            let need = pgessentials_core::dblist::format_size(*needed as i64);
+            let have = pgessentials_core::dblist::format_size(*available as i64);
+            if tr {
+                format!(
+                    "{} konumunda yeterli boş alan yok: {need} gerekli, {have} boş.",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Not enough free space in {}: {need} needed, {have} free.",
+                    path.display()
+                )
+            }
+        }
+        Error::Archive(p) => archive_text(lang, p),
+        Error::RestoreEmpty => pick(
+            "The restored database has no tables; it was removed and nothing was replaced.",
+            "Geri yüklenen veritabanında tablo yok; silindi ve hiçbir şey değiştirilmedi.",
+        ),
+        Error::SwapFailed { target, message } => {
+            if tr {
+                format!("Takas başarısız; {target} değişmedi: {message}")
+            } else {
+                format!("Swap failed; {target} is unchanged: {message}")
+            }
+        }
+        Error::SwapRevertFailed { old, message } => {
+            if tr {
+                format!(
+                    "Takas başarısız ve geri alınamadı. Asıl veritabanı şimdi {old} adında: {message}"
+                )
+            } else {
+                format!(
+                    "Swap failed and could not be reverted. The original database is now named {old}: {message}"
+                )
+            }
+        }
+        Error::Busy => pick("Another operation is running.", "Başka bir işlem sürüyor."),
+        Error::Io { context, source } => format!("{context}: {source}"),
+    }
+}
+
+fn archive_text(lang: Lang, p: &ArchiveProblem) -> String {
+    let tr = lang.is_tr();
+    match p {
+        ArchiveProblem::NotZip => if tr {
+            "Dosya geçerli bir zip değil."
+        } else {
+            "The file is not a valid zip."
+        }
+        .into(),
+        ArchiveProblem::NoEntries => if tr { "Zip boş." } else { "The zip is empty." }.into(),
+        ArchiveProblem::MultipleEntries(n) => {
+            if tr {
+                format!("Zip içinde {n} dosya var; tam olarak bir .sql dosyası olmalı.")
+            } else {
+                format!("The zip contains {n} entries; it must contain exactly one .sql file.")
+            }
+        }
+        ArchiveProblem::NotSql(name) => {
+            if tr {
+                format!("Zip içindeki {name} bir .sql dosyası değil.")
+            } else {
+                format!("{name} in the zip is not a .sql file.")
+            }
+        }
+        ArchiveProblem::EmptyEntry(name) => {
+            if tr {
+                format!("Zip içindeki {name} boş.")
+            } else {
+                format!("{name} in the zip is empty.")
+            }
+        }
+        ArchiveProblem::VerifyFailed => if tr {
+            "Arşiv doğrulanamadı."
+        } else {
+            "The archive could not be verified."
+        }
+        .into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholders() {
+        assert_eq!(fmt("{0} and {1} and {0}", &["a", "b"]), "a and b and a");
+    }
+
+    #[test]
+    fn detect_language() {
+        assert_eq!(Lang::detect(Some("tr")), Lang::Tr);
+        assert_eq!(Lang::detect(Some("tr-TR")), Lang::Tr);
+        assert_eq!(Lang::detect(Some("en-US")), Lang::En);
+    }
+
+    #[test]
+    fn turkish_text_is_utf8() {
+        assert!(TR.user.contains('ı'));
+        assert!(error_text(Lang::Tr, &Error::Cancelled).contains('İ'));
+    }
+}

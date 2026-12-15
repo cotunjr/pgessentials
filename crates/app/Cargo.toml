@@ -1,0 +1,27 @@
+[package]
+name = "pgessentials"
+description = "PostgreSQL essentials without pgAdmin: list, create, drop, back up, restore, browse, SQL."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "pgessentials"
+path = "src/main.rs"
+
+[dependencies]
+# GPUI and gpui-component change often; pinned exactly and upgraded deliberately.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui-component = { version = "=1.0.0", default-features = false }
+gpui-base = { version = "=1.0.0", default-features = false }
+gpui-kit-assets = { version = "=1.0.0", default-features = false }
+sys-locale = "0.3.2"
+dirs = "7.0.0"
+anyhow = "1.0.105"
+image = { version = "0.25", default-features = false, features = ["png"] }
+pgessentials-core = { version = "0.1.0", path = "../core" }
+
+[features]
+# In-process UI driver for verifying the UI (debug builds only; see gpui-kit docs).
+driver = ["gpui-kit/driver"]

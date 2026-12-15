@@ -1,0 +1,22 @@
+//! pgessentials-core: everything except the UI.
+//!
+//! Discovery of servers and client tools, connections, database operations,
+//! the backup archive format, the SQL console and the JSON-lines log.
+//! Every function here is blocking; the UI calls them from worker threads.
+
+pub mod cancel;
+pub mod config;
+pub mod conn;
+pub mod dblist;
+pub mod discovery;
+pub mod error;
+pub mod ident;
+pub mod log;
+pub mod process;
+pub mod text;
+pub mod worker;
+
+pub use cancel::Cancel;
+pub use conn::ConnParams;
+pub use error::{Error, Result};
+pub use text::Text;
