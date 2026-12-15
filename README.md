@@ -1,5 +1,7 @@
 # pgessentials
 
+**English** | [Türkçe](README.tr.md)
+
 The PostgreSQL essentials, without pgAdmin: one small executable for Windows, macOS and Linux.
 
 - List databases with size, connected sessions, owner and encoding
