@@ -182,12 +182,14 @@ impl MainView {
                 this.op = None;
                 // Databases may have been renamed or dropped under the browser.
                 this.reset_tables();
+                this.reset_explorer();
                 match result {
                     Ok(r) => done(this, r, window, cx),
                     // The job panicked; the worker survived.
                     Err(_) => this.set_status("internal error", true, cx),
                 }
                 this.ensure_tables_loaded(cx);
+                this.ensure_explorer_loaded(cx);
                 cx.notify();
             })
             .ok();

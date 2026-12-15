@@ -859,3 +859,94 @@ fn console_tx_status_and_explain() {
     drop(s);
     drop_db(&p, &db);
 }
+
+#[test]
+fn catalog_objects_ddl_and_details() {
+    use pgessentials_core::catalog::{self, ObjectKind};
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let db = unique("pge_cat");
+    create_db(&p, &db);
+    exec(
+        &p,
+        &db,
+        "CREATE SCHEMA \"Satış\";
+         CREATE SCHEMA bos;
+         CREATE TABLE \"Satış\".\"fiş*\" (id int PRIMARY KEY, toplam numeric NOT NULL DEFAULT 0 CHECK (toplam >= 0));
+         CREATE TABLE \"Satış\".\"fiş\" (id int);
+         CREATE INDEX fis_toplam ON \"Satış\".\"fiş*\" (toplam);
+         CREATE VIEW \"Satış\".buyuk AS SELECT * FROM \"Satış\".\"fiş*\" WHERE toplam > 100;
+         CREATE MATERIALIZED VIEW \"Satış\".ozet AS SELECT count(*) FROM \"Satış\".\"fiş*\";
+         CREATE SEQUENCE \"Satış\".sira START 5;
+         CREATE FUNCTION \"Satış\".iki(x int, y text) RETURNS int LANGUAGE sql AS 'SELECT x * 2';",
+    );
+    let mut c = catalog::connect(&p, &db).unwrap();
+    let tree = catalog::objects(&mut c).unwrap();
+    assert!(
+        tree.iter()
+            .any(|s| s.schema == "bos" && s.objects.is_empty())
+    );
+    let s = tree.iter().find(|s| s.schema == "Satış").unwrap();
+    let names = |k| s.of_kind(k).map(|o| o.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(ObjectKind::Table), ["fiş", "fiş*"]);
+    assert_eq!(names(ObjectKind::View), ["buyuk"]);
+    assert_eq!(names(ObjectKind::MaterializedView), ["ozet"]);
+    assert_eq!(names(ObjectKind::Sequence), ["sira"]);
+    assert_eq!(names(ObjectKind::Function), ["iki(x integer, y text)"]);
+    assert!(names(ObjectKind::Index).contains(&"fis_toplam".to_string()));
+
+    let find = |k, n: &str| s.of_kind(k).find(|o| o.name == n).unwrap().clone();
+    let view = catalog::catalog_ddl(&mut c, &find(ObjectKind::View, "buyuk"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        view.starts_with("CREATE OR REPLACE VIEW \"Satış\".\"buyuk\" AS"),
+        "{view}"
+    );
+    assert!(view.contains("toplam > 100"), "{view}");
+    let func = catalog::catalog_ddl(
+        &mut c,
+        &find(ObjectKind::Function, "iki(x integer, y text)"),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(func.contains("CREATE OR REPLACE FUNCTION"), "{func}");
+    let idx = catalog::catalog_ddl(&mut c, &find(ObjectKind::Index, "fis_toplam"))
+        .unwrap()
+        .unwrap();
+    assert!(idx.starts_with("CREATE INDEX fis_toplam"), "{idx}");
+    assert!(
+        catalog::catalog_ddl(&mut c, &find(ObjectKind::Table, "fiş*"))
+            .unwrap()
+            .is_none()
+    );
+
+    // The quoted pattern matches only `fiş*`, not `fiş`.
+    let cancel = Cancel::new();
+    let table = catalog::dump_ddl(&p, &tools, &db, "Satış", "fiş*", &cancel).unwrap();
+    assert!(table.contains("CREATE TABLE \"Satış\".\"fiş*\""), "{table}");
+    assert!(!table.contains("\"fiş\" ("), "{table}");
+    assert!(table.contains("PRIMARY KEY"), "{table}");
+    assert!(!table.contains("SET "), "{table}");
+    let seq = catalog::dump_ddl(&p, &tools, &db, "Satış", "sira", &cancel).unwrap();
+    assert!(seq.contains("CREATE SEQUENCE \"Satış\".sira"), "{seq}");
+
+    let t = find(ObjectKind::Table, "fiş*");
+    let d = catalog::table_details(&mut c, t.oid).unwrap();
+    let cols: Vec<_> = d
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.type_name.as_str(), c.not_null))
+        .collect();
+    assert_eq!(cols, [("id", "integer", true), ("toplam", "numeric", true)]);
+    assert_eq!(d.columns[1].default.as_deref(), Some("0"));
+    let kinds: Vec<_> = d.constraints.iter().map(|c| c.kind.as_str()).collect();
+    assert!(
+        kinds.contains(&"PRIMARY KEY") && kinds.contains(&"CHECK"),
+        "{kinds:?}"
+    );
+    assert_eq!(d.indexes.len(), 2);
+    assert!(d.total_bytes >= d.table_bytes + d.index_bytes - 1);
+    drop(c);
+    drop_db(&p, &db);
+}

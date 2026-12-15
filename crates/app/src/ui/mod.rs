@@ -22,6 +22,7 @@ use pgessentials_core::worker::Worker;
 use pgessentials_core::{Error, log};
 
 mod console;
+mod explorer;
 mod forms;
 mod ops;
 mod tables;
@@ -146,6 +147,7 @@ pub struct MainView {
     pub(crate) form: Option<Form>,
     pub(crate) tables: tables::TablesState,
     pub(crate) console: console::ConsoleState,
+    pub(crate) explorer: explorer::ExplorerState,
     pub(crate) backup_dir_override: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
@@ -228,6 +230,7 @@ impl MainView {
             form: None,
             tables: tables::TablesState::new(lang, window, cx),
             console: console::ConsoleState::new(lang, window, cx),
+            explorer: explorer::ExplorerState::new(window, cx),
             backup_dir_override: None,
             _subs: subs,
         };
@@ -475,6 +478,7 @@ impl MainView {
 
     fn disconnect(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.reset_tables();
+        self.reset_explorer();
         self.close_console(cx);
         self.conn = None;
         self.databases.clear();
@@ -660,6 +664,7 @@ impl MainView {
                         this.selected = Some(name.clone());
                         this.outcome = None;
                         this.ensure_tables_loaded(cx);
+                        this.ensure_explorer_loaded(cx);
                         cx.notify();
                     }))
                     .test_support(),
@@ -921,10 +926,11 @@ impl SelectedWhen for Button {
 impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.s();
-        let tabs = [s.overview, s.tables_tab, s.sql_tab];
+        let tabs = [s.overview, s.tables_tab, s.sql_tab, s.objects_tab];
         let content = match self.tab {
             1 => self.render_tables(cx),
             2 => self.render_console(cx),
+            explorer::TAB => self.render_explorer(cx),
             _ => self.render_overview(cx),
         };
         let theme = cx.theme();
@@ -951,6 +957,7 @@ impl Render for MainView {
                                     .on_click(cx.listener(|this, ix: &usize, _, cx| {
                                         this.tab = *ix;
                                         this.ensure_tables_loaded(cx);
+                                        this.ensure_explorer_loaded(cx);
                                         cx.notify();
                                     })),
                             )

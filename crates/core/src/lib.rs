@@ -8,6 +8,7 @@ pub mod archive;
 pub mod backup;
 pub mod browse;
 pub mod cancel;
+pub mod catalog;
 pub mod config;
 pub mod conn;
 pub mod console;
