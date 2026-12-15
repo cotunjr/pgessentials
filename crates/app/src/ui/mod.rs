@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -17,10 +18,14 @@ use pgessentials_core::config::{self, Config};
 use pgessentials_core::conn::{self, ConnParams};
 use pgessentials_core::dblist::{self, DatabaseInfo};
 use pgessentials_core::discovery::{self, ClientTools};
+use pgessentials_core::worker::Worker;
 use pgessentials_core::{Error, log};
+
+mod ops;
 
 use crate::Profile;
 use crate::i18n::{self, Lang};
+use ops::{Outcome, RunningOp};
 
 const SOURCE: &str = "ui";
 
@@ -92,7 +97,7 @@ pub(crate) struct Status {
 pub struct MainView {
     pub(crate) profile: Arc<Profile>,
     pub(crate) lang: Lang,
-    config: Config,
+    pub(crate) config: Config,
     config_path: Option<PathBuf>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -108,6 +113,10 @@ pub struct MainView {
     pub(crate) selected: Option<String>,
     tab: usize,
     pub(crate) status: Option<Status>,
+    worker: Worker,
+    pub(crate) op: Option<RunningOp>,
+    pub(crate) outcome: Option<Outcome>,
+    pub(crate) backup_dir_override: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
 
@@ -183,6 +192,10 @@ impl MainView {
             selected: None,
             tab: 0,
             status: None,
+            worker: Worker::spawn("pgessentials-worker"),
+            op: None,
+            outcome: None,
+            backup_dir_override: None,
             _subs: subs,
         };
         this.discover_tools(window, cx);
@@ -211,7 +224,7 @@ impl MainView {
         self.set_status(text, true, cx);
     }
 
-    fn save_config(&self) {
+    pub(crate) fn save_config(&self) {
         if let Some(p) = &self.config_path {
             let _ = self.config.save_to(p);
         }
@@ -567,6 +580,7 @@ impl MainView {
         let theme = cx.theme();
         let mut list = v_flex()
             .id("db-list")
+            .role(Role::List)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -589,6 +603,9 @@ impl MainView {
             list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("db:{}", db.name)))
+                    .role(Role::ListItem)
+                    .aria_label(db.name.clone())
+                    .aria_selected(selected)
                     .px_2()
                     .py_1()
                     .rounded_md()
@@ -604,8 +621,10 @@ impl MainView {
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.selected = Some(name.clone());
+                        this.outcome = None;
                         cx.notify();
-                    })),
+                    }))
+                    .test_support(),
             );
         }
         v_flex()
@@ -633,6 +652,8 @@ impl MainView {
     }
 
     fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let op_el = self.render_op(cx);
+        let outcome_el = self.render_outcome(cx);
         let s = self.s();
         let theme = cx.theme();
         let Some(db) = self.selected_info() else {
@@ -684,7 +705,50 @@ impl MainView {
                     .child(problem),
             );
         }
-        col.into_any_element()
+        let busy = self.busy();
+        let tools_ok = self.tools_problem().is_none();
+        let folder = self
+            .backup_dir_display()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|| s.backup_folder_from_db.to_string());
+        col = col.child(
+            h_flex().mt_4().gap_2().child(
+                Button::new("backup")
+                    .primary()
+                    .small()
+                    .label(s.backup)
+                    .disabled(busy || !tools_ok)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.start_backup(window, cx)
+                    })),
+            ),
+        );
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(s.backup_folder),
+                )
+                .child(div().truncate().child(folder))
+                .child(
+                    Button::new("backup-dir")
+                        .xsmall()
+                        .label(s.change)
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.choose_backup_dir(window, cx)
+                        })),
+                ),
+        );
+        v_flex()
+            .size_full()
+            .child(col)
+            .children(op_el)
+            .children(outcome_el)
+            .into_any_element()
     }
 
     fn render_status_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

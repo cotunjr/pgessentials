@@ -1,6 +1,12 @@
 //! The extension API: everything a downstream build can customise.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Reads the backup folder from the selected database. Receives a connection
+/// to that database and its name; `None` falls back to the other sources.
+/// Runs on a worker thread.
+pub type BackupDirFn = Arc<dyn Fn(&mut postgres::Client, &str) -> Option<PathBuf> + Send + Sync>;
 
 /// Values that pre-fill the connection form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +37,9 @@ pub struct Profile {
     pub(crate) app_id: String,
     pub(crate) icon_png: Option<Arc<[u8]>>,
     pub(crate) connection_defaults: ConnectionDefaults,
+    pub(crate) backup_dir: Option<PathBuf>,
+    pub(crate) backup_dir_fn: Option<BackupDirFn>,
+    pub(crate) backup_prefix: String,
     pub(crate) hidden_databases: Vec<String>,
 }
 
@@ -41,6 +50,9 @@ impl Default for Profile {
             app_id: "pgessentials".into(),
             icon_png: None,
             connection_defaults: ConnectionDefaults::default(),
+            backup_dir: None,
+            backup_dir_fn: None,
+            backup_prefix: "pgessentials".into(),
             hidden_databases: vec!["template0".into(), "template1".into()],
         }
     }
@@ -74,6 +86,28 @@ impl Profile {
         self
     }
 
+    /// Default backup folder (otherwise `<Documents>/<app_id>/backups`).
+    pub fn backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.backup_dir = Some(dir.into());
+        self
+    }
+
+    /// Callback that reads the backup folder from the selected database.
+    /// Used unless the user picked a folder in this session.
+    pub fn backup_dir_from_database(
+        mut self,
+        f: impl Fn(&mut postgres::Client, &str) -> Option<PathBuf> + Send + Sync + 'static,
+    ) -> Self {
+        self.backup_dir_fn = Some(Arc::new(f));
+        self
+    }
+
+    /// Backup file name prefix: `<prefix>_<db>_<yyyyMMdd_HHmmss>.zip`.
+    pub fn backup_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.backup_prefix = prefix.into();
+        self
+    }
+
     /// Databases hidden from the list (replaces the default `template0`, `template1`).
     pub fn hidden_databases<I, S>(mut self, names: I) -> Self
     where
@@ -82,5 +116,16 @@ impl Profile {
     {
         self.hidden_databases = names.into_iter().map(Into::into).collect();
         self
+    }
+
+    /// The configured or default backup folder.
+    pub(crate) fn default_backup_dir(&self) -> PathBuf {
+        self.backup_dir.clone().unwrap_or_else(|| {
+            dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(std::env::temp_dir)
+                .join(&self.app_id)
+                .join("backups")
+        })
     }
 }

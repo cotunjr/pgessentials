@@ -88,6 +88,22 @@ strings! {
     open_log: "Open log", "Logu aç";
     password_prompt: "The server asks for a password. Enter it and connect again.",
         "Sunucu parola istiyor. Parolayı girip yeniden bağlanın.";
+    backup: "Back up", "Yedek al";
+    backup_folder: "Backup folder", "Yedek klasörü";
+    backup_folder_from_db: "set by the database", "veritabanından alınır";
+    change: "Change…", "Değiştir…";
+    cancel: "Cancel", "İptal";
+    backup_done: "Backup saved: {0} ({1})", "Yedek kaydedildi: {0} ({1})";
+    show_in_folder: "Show in folder", "Klasörde göster";
+    phase_preparing: "Preparing…", "Hazırlanıyor…";
+    phase_dumping: "pg_dump is writing the backup…", "pg_dump yedeği yazıyor…";
+    phase_zipping: "Compressing…", "Sıkıştırılıyor…";
+    phase_verifying: "Verifying the archive…", "Arşiv doğrulanıyor…";
+    phase_extracting: "Extracting…", "Açılıyor…";
+    phase_loading: "Loading into a temporary database…", "Geçici veritabanına yükleniyor…";
+    phase_validating: "Validating…", "Doğrulanıyor…";
+    phase_swapping: "Swapping databases…", "Veritabanları değiştiriliyor…";
+    phase_dropping: "Dropping…", "Siliniyor…";
 }
 
 /// Replaces `{0}`, `{1}`, ... with `args`.

@@ -10,7 +10,8 @@ mod ui;
 
 pub use pgessentials_core as core;
 pub use pgessentials_core::Text;
-pub use profile::{ConnectionDefaults, Profile};
+pub use postgres;
+pub use profile::{BackupDirFn, ConnectionDefaults, Profile};
 
 /// Opens the main window and runs until it is closed.
 pub fn run(profile: Profile) {
