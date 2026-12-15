@@ -21,10 +21,12 @@ use pgessentials_core::discovery::{self, ClientTools};
 use pgessentials_core::worker::Worker;
 use pgessentials_core::{Error, log};
 
+mod forms;
 mod ops;
 
 use crate::Profile;
 use crate::i18n::{self, Lang};
+use forms::Form;
 use ops::{Outcome, RunningOp};
 
 const SOURCE: &str = "ui";
@@ -111,11 +113,12 @@ pub struct MainView {
     connecting: bool,
     pub(crate) databases: Vec<DatabaseInfo>,
     pub(crate) selected: Option<String>,
-    tab: usize,
+    pub(crate) tab: usize,
     pub(crate) status: Option<Status>,
     worker: Worker,
     pub(crate) op: Option<RunningOp>,
     pub(crate) outcome: Option<Outcome>,
+    pub(crate) form: Option<Form>,
     pub(crate) backup_dir_override: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
@@ -195,6 +198,7 @@ impl MainView {
             worker: Worker::spawn("pgessentials-worker"),
             op: None,
             outcome: None,
+            form: None,
             backup_dir_override: None,
             _subs: subs,
         };
@@ -576,6 +580,7 @@ impl MainView {
     }
 
     fn render_db_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy();
         let s = self.s();
         let theme = cx.theme();
         let mut list = v_flex()
@@ -649,11 +654,41 @@ impl MainView {
                     ),
             )
             .child(list)
+            .child(
+                h_flex()
+                    .p_2()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        Button::new("restore")
+                            .small()
+                            .label(s.restore)
+                            .disabled(self.conn.is_none() || busy)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.pick_restore_file(window, cx)
+                            })),
+                    ),
+            )
     }
 
     fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let form_el = self.render_form(cx);
         let op_el = self.render_op(cx);
         let outcome_el = self.render_outcome(cx);
+        let details = self.render_details(cx);
+        v_flex()
+            .id("overview")
+            .size_full()
+            .overflow_y_scroll()
+            .children(form_el)
+            .children(op_el)
+            .children(outcome_el)
+            .child(details)
+            .into_any_element()
+    }
+
+    fn render_details(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = self.s();
         let theme = cx.theme();
         let Some(db) = self.selected_info() else {
@@ -743,12 +778,7 @@ impl MainView {
                         })),
                 ),
         );
-        v_flex()
-            .size_full()
-            .child(col)
-            .children(op_el)
-            .children(outcome_el)
-            .into_any_element()
+        col.into_any_element()
     }
 
     fn render_status_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -104,6 +104,22 @@ strings! {
     phase_validating: "Validating…", "Doğrulanıyor…";
     phase_swapping: "Swapping databases…", "Veritabanları değiştiriliyor…";
     phase_dropping: "Dropping…", "Siliniyor…";
+    restore: "Restore…", "Geri yükle…";
+    restore_title: "Restore", "Geri yükleme";
+    file: "File", "Dosya";
+    format_zip: "{0} in a zip ({1} SQL)", "zip içinde {0} ({1} SQL)";
+    format_custom: "pg_dump custom format", "pg_dump özel biçimi";
+    format_plain: "plain SQL", "düz SQL";
+    restore_as_new: "As a new database", "Yeni veritabanı olarak";
+    restore_replace: "Replace {0}", "{0} yerine";
+    new_name: "New database name", "Yeni veritabanı adı";
+    type_to_confirm: "Type {0} to confirm", "Onay için {0} yazın";
+    replace_note: "The file is loaded into a temporary database first. Only if that succeeds, {0} is renamed to {0}_old_<time> and kept, and the restored copy takes its name. Its sessions are disconnected.",
+        "Dosya önce geçici bir veritabanına yüklenir. Bu başarılı olursa {0}, {0}_old_<zaman> adıyla saklanır ve geri yüklenen kopya onun adını alır. Bağlı oturumlar kesilir.";
+    start_restore: "Start restore", "Geri yüklemeyi başlat";
+    restore_done_new: "Restored as {0}; tables: {1}.", "{0} olarak geri yüklendi; tablo sayısı: {1}.";
+    restore_done_replace: "{0} restored; tables: {1}. The previous database is kept as {2}; drop it when you no longer need it.",
+        "{0} geri yüklendi; tablo sayısı: {1}. Önceki veritabanı {2} adıyla saklandı; gerek kalmayınca silebilirsiniz.";
 }
 
 /// Replaces `{0}`, `{1}`, ... with `args`.

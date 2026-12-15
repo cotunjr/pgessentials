@@ -10,12 +10,14 @@ pub mod cancel;
 pub mod config;
 pub mod conn;
 pub mod dblist;
+pub mod dbops;
 pub mod discovery;
 pub mod error;
 pub mod ident;
 pub mod log;
 pub mod process;
 pub mod progress;
+pub mod restore;
 pub mod text;
 pub mod worker;
 

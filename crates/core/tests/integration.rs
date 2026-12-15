@@ -6,6 +6,7 @@ use pgessentials_core::archive;
 use pgessentials_core::backup::{self, BackupRequest};
 use pgessentials_core::discovery::{self, ClientTools};
 use pgessentials_core::progress::{Phase, Progress};
+use pgessentials_core::restore::{self, RestoreRequest, RestoreTarget};
 use pgessentials_core::{Cancel, ConnParams, Error, dblist, ident, log};
 
 fn params() -> Option<ConnParams> {
@@ -127,7 +128,15 @@ fn backup_creates_verified_single_entry_zip() {
         dir: dir.clone(),
         prefix: "pgessentials".into(),
     };
-    let out = backup::backup(&p, &tools, &req, &Cancel::new(), "it", &no_progress).unwrap();
+    let out = backup::backup(
+        &p,
+        &tools,
+        &req,
+        &Cancel::new(),
+        &log::new_operation_id(),
+        &no_progress,
+    )
+    .unwrap();
     drop_db(&p, &db);
 
     let name = out.path.file_name().unwrap().to_string_lossy().into_owned();
@@ -151,7 +160,15 @@ fn backup_of_missing_database_fails_cleanly() {
         dir: dir.clone(),
         prefix: "p".into(),
     };
-    let err = backup::backup(&p, &tools, &req, &Cancel::new(), "it", &no_progress).unwrap_err();
+    let err = backup::backup(
+        &p,
+        &tools,
+        &req,
+        &Cancel::new(),
+        &log::new_operation_id(),
+        &no_progress,
+    )
+    .unwrap_err();
     assert!(matches!(err, Error::DatabaseNotFound(_)), "{err:?}");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -184,5 +201,252 @@ fn cancelled_backup_leaves_no_files() {
         Ok(o) => assert!(o.path.exists()),
         Err(e) => panic!("{e:?}"),
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn backup_of(
+    p: &ConnParams,
+    tools: &ClientTools,
+    db: &str,
+    dir: &std::path::Path,
+) -> std::path::PathBuf {
+    let req = BackupRequest {
+        database: db.into(),
+        dir: dir.into(),
+        prefix: "it".into(),
+    };
+    backup::backup(
+        p,
+        tools,
+        &req,
+        &Cancel::new(),
+        &log::new_operation_id(),
+        &no_progress,
+    )
+    .unwrap()
+    .path
+}
+
+fn restore_to(
+    p: &ConnParams,
+    tools: &ClientTools,
+    file: &std::path::Path,
+    target: RestoreTarget,
+) -> Result<restore::RestoreOutcome, Error> {
+    let req = RestoreRequest {
+        file: file.into(),
+        target,
+    };
+    restore::restore(
+        p,
+        tools,
+        &req,
+        &Cancel::new(),
+        &log::new_operation_id(),
+        &no_progress,
+    )
+}
+
+fn databases_like(p: &ConnParams, prefix: &str) -> Vec<String> {
+    dblist::list_databases(&mut p.connect().unwrap(), &[])
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .filter(|n| n.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn backup_then_restore_as_new_database() {
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let src = unique("pge_rs");
+    create_db(&p, &src);
+    seed(&p, &src);
+    let dir = scratch_dir();
+    let zip = backup_of(&p, &tools, &src, &dir);
+
+    let copy = format!("{src}_copy");
+    let out = restore_to(&p, &tools, &zip, RestoreTarget::New(copy.clone())).unwrap();
+    assert_eq!(out.database, copy);
+    assert_eq!(out.old_database, None);
+    assert_eq!(out.tables, 2);
+    for (table, n) in [("item", 500), ("note", 2)] {
+        let q = format!("SELECT count(*) FROM {table}");
+        assert_eq!(count(&p, &src, &q), n);
+        assert_eq!(count(&p, &copy, &q), n);
+    }
+    // No temporary database is left behind.
+    assert!(databases_like(&p, &format!("{copy}_restore_")).is_empty());
+
+    // Restoring onto an existing name in "new" mode is refused.
+    let err = restore_to(&p, &tools, &zip, RestoreTarget::New(copy.clone())).unwrap_err();
+    assert!(matches!(err, Error::DatabaseExists(_)), "{err:?}");
+
+    drop_db(&p, &src);
+    drop_db(&p, &copy);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn replace_keeps_old_database_intact() {
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let live = unique("pge_rp");
+    create_db(&p, &live);
+    seed(&p, &live);
+    let dir = scratch_dir();
+    let zip = backup_of(&p, &tools, &live, &dir);
+    // Change the live data after the backup.
+    exec(
+        &p,
+        &live,
+        "DELETE FROM item WHERE id > 100; INSERT INTO note VALUES ('after')",
+    );
+
+    // A wrong typed name changes nothing.
+    let err = restore_to(
+        &p,
+        &tools,
+        &zip,
+        RestoreTarget::Replace {
+            name: live.clone(),
+            typed: "nope".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::NameMismatch));
+    assert_eq!(count(&p, &live, "SELECT count(*) FROM item"), 100);
+
+    // A session connected to the target is terminated by the swap.
+    let mut held = p.connect_to(&live).unwrap();
+    let out = restore_to(
+        &p,
+        &tools,
+        &zip,
+        RestoreTarget::Replace {
+            name: live.clone(),
+            typed: live.clone(),
+        },
+    )
+    .unwrap();
+    assert!(held.simple_query("SELECT 1").is_err());
+    let old = out.old_database.clone().unwrap();
+    assert!(old.starts_with(&format!("{live}_old_")));
+    assert_eq!(count(&p, &live, "SELECT count(*) FROM item"), 500);
+    assert_eq!(count(&p, &live, "SELECT count(*) FROM note"), 2);
+    assert_eq!(count(&p, &old, "SELECT count(*) FROM item"), 100);
+    assert_eq!(count(&p, &old, "SELECT count(*) FROM note"), 3);
+    assert!(databases_like(&p, &format!("{live}_restore_")).is_empty());
+
+    drop_db(&p, &live);
+    drop_db(&p, &old);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn broken_sql_leaves_live_database_untouched() {
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let live = unique("pge_br");
+    create_db(&p, &live);
+    seed(&p, &live);
+    let dir = scratch_dir();
+    let bad = dir.join("broken.sql");
+    std::fs::write(
+        &bad,
+        "CREATE TABLE ok (id int);\nINSERT INTO ok VALUES (1);\nTHIS IS NOT SQL;\nCREATE TABLE never (id int);\n",
+    )
+    .unwrap();
+    let err = restore_to(
+        &p,
+        &tools,
+        &bad,
+        RestoreTarget::Replace {
+            name: live.clone(),
+            typed: live.clone(),
+        },
+    )
+    .unwrap_err();
+    match &err {
+        Error::ToolFailed { tool, .. } => assert_eq!(*tool, "psql"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&p, &live, "SELECT count(*) FROM item"), 500);
+    assert!(databases_like(&p, &format!("{live}_restore_")).is_empty());
+    assert!(databases_like(&p, &format!("{live}_old_")).is_empty());
+
+    // SQL that loads but creates no tables is rejected the same way.
+    let empty = dir.join("empty.sql");
+    std::fs::write(&empty, "SELECT 1;\n").unwrap();
+    let err = restore_to(&p, &tools, &empty, RestoreTarget::New(format!("{live}_e"))).unwrap_err();
+    assert!(matches!(err, Error::RestoreEmpty), "{err:?}");
+    assert!(databases_like(&p, &format!("{live}_e")).is_empty());
+
+    drop_db(&p, &live);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn restore_custom_format_dump() {
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let src = unique("pge_fc");
+    create_db(&p, &src);
+    seed(&p, &src);
+    let dir = scratch_dir();
+    // Named .backup on purpose: the format comes from the PGDMP magic.
+    let dump = dir.join("custom.backup");
+    let mut cmd = std::process::Command::new(tools.pg_dump());
+    p.apply_to_tool(&mut cmd);
+    let status = cmd
+        .arg("-Fc")
+        .arg("-f")
+        .arg(&dump)
+        .arg("-d")
+        .arg(ident::dbname_conninfo(&src))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        restore::inspect_input(&dump).unwrap().format,
+        archive::InputFormat::Custom
+    );
+    let copy = format!("{src}_c");
+    let out = restore_to(&p, &tools, &dump, RestoreTarget::New(copy.clone())).unwrap();
+    assert_eq!(out.tables, 2);
+    assert_eq!(count(&p, &copy, "SELECT count(*) FROM item"), 500);
+
+    drop_db(&p, &src);
+    drop_db(&p, &copy);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn multi_entry_zip_is_rejected_before_anything_happens() {
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let dir = scratch_dir();
+    let z = dir.join("two.zip");
+    {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&z).unwrap());
+        for n in ["a.sql", "b.sql"] {
+            w.start_file(n, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b"CREATE TABLE t (id int);").unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let name = unique("pge_mz");
+    let err = restore_to(&p, &tools, &z, RestoreTarget::New(name.clone())).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Archive(pgessentials_core::error::ArchiveProblem::MultipleEntries(2))
+        ),
+        "{err:?}"
+    );
+    assert!(databases_like(&p, &name).is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }

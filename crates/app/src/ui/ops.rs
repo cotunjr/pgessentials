@@ -25,6 +25,7 @@ pub(crate) struct RunningOp {
 /// The outcome shown under the overview after an operation.
 pub(crate) enum Outcome {
     BackupSaved { path: PathBuf, bytes: u64 },
+    Restored(pgessentials_core::restore::RestoreOutcome),
 }
 
 pub(crate) fn phase_text(s: &'static S, phase: Phase) -> &'static str {
@@ -301,6 +302,7 @@ impl MainView {
                     h_flex()
                         .gap_2()
                         .px_4()
+                        .pt_3()
                         .child(
                             div()
                                 .flex_1()
@@ -314,6 +316,27 @@ impl MainView {
                                 .label(s.show_in_folder)
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                         )
+                        .into_any_element(),
+                )
+            }
+            Outcome::Restored(out) => {
+                let text = match &out.old_database {
+                    None => i18n::fmt(
+                        s.restore_done_new,
+                        &[&out.database, &out.tables.to_string()],
+                    ),
+                    Some(old) => i18n::fmt(
+                        s.restore_done_replace,
+                        &[&out.database, &out.tables.to_string(), old],
+                    ),
+                };
+                Some(
+                    div()
+                        .px_4()
+                        .pt_3()
+                        .text_sm()
+                        .text_color(cx.theme().success)
+                        .child(text)
                         .into_any_element(),
                 )
             }
