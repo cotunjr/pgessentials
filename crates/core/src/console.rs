@@ -572,14 +572,23 @@ impl ConsoleSession {
                 )
                 .ctx("sha", hash)
                 .write(),
-            // Only the SQLSTATE and position: server messages can quote values.
-            Err(Error::Postgres { code, position, .. }) => {
-                log::warn(SOURCE, "SQL_CONSOLE_POSTGRES_ERROR")
-                    .ctx("database", database.to_string())
-                    .ctx("sqlstate", code.clone())
-                    .ctx("position", *position)
-                    .ctx("sha", hash)
-                    .write()
+            Err(e) => log_error(database, hash, e),
+        }
+        result
+    }
+
+    /// Whether the open connection is inside a transaction block; `Idle`
+    /// when no connection is open.
+    pub fn tx_status(&mut self) -> Result<TxStatus> {
+        let (Some(rt), Some(live)) = (&self.rt, &self.live) else {
+            return Ok(TxStatus::Idle);
+        };
+        match rt.block_on(live.client.simple_query(TX_PROBE)) {
+            Ok(messages) => {
+                let open = messages
+                    .iter()
+                    .any(|m| matches!(m, SimpleQueryMessage::Row(r) if r.get(0) == Some("t")));
+                Ok(if open { TxStatus::Open } else { TxStatus::Idle })
             }
             Err(e) => match Error::from(e) {
                 Error::Postgres { code, .. } if code == "25P02" => Ok(TxStatus::Failed),
@@ -751,6 +760,24 @@ impl ConsoleSession {
 impl Drop for ConsoleSession {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// Logs a failed run: only the SQLSTATE and position, because server
+/// messages can quote values.
+fn log_error(database: &str, hash: String, e: &Error) {
+    match e {
+        Error::Postgres { code, position, .. } => log::warn(SOURCE, "SQL_CONSOLE_POSTGRES_ERROR")
+            .ctx("database", database.to_string())
+            .ctx("sqlstate", code.clone())
+            .ctx("position", *position)
+            .ctx("sha", hash)
+            .write(),
+        other => log::warn(SOURCE, "SQL_CONSOLE_FAILED")
+            .ctx("database", database.to_string())
+            .ctx("errorKind", other.kind())
+            .ctx("sha", hash)
+            .write(),
     }
 }
 
@@ -1009,6 +1036,58 @@ mod tests {
             ],
         };
         assert_eq!(out.summary(), "UPDATE 12, CREATE TABLE, SELECT 3");
+    }
+
+    #[test]
+    fn run_text_prefers_a_non_blank_selection() {
+        let all = "SELECT 1;\nSELECT 'ç';";
+        assert_eq!(run_text(all, 0..0), all);
+        assert_eq!(run_text(all, 0..8), "SELECT 1");
+        assert_eq!(run_text(all, 9..10), all, "only a newline");
+        let start = all.find("SELECT 'ç'").unwrap();
+        assert_eq!(run_text(all, start..all.len()), "SELECT 'ç';");
+        // Out of range or inside the two-byte 'ç': whole text.
+        assert_eq!(run_text(all, 3..99), all);
+        let c = all.find('ç').unwrap();
+        assert_eq!(run_text(all, start..c + 1), all);
+    }
+
+    #[test]
+    fn history_is_newest_first_without_duplicates() {
+        let mut h = History::new();
+        h.push("  ");
+        assert!(h.is_empty());
+        h.push("select 1");
+        h.push("select 2\n");
+        h.push("  select 1 ");
+        assert_eq!(h.iter().collect::<Vec<_>>(), ["select 1", "select 2"]);
+        for i in 0..HISTORY_LEN + 5 {
+            h.push(&format!("select {i}"));
+        }
+        assert_eq!(h.len(), HISTORY_LEN);
+        assert_eq!(
+            h.get(0),
+            Some(format!("select {}", HISTORY_LEN + 4).as_str())
+        );
+    }
+
+    #[test]
+    fn one_line_preview() {
+        assert_eq!(
+            one_line("select *\n  from t\twhere a = 1", 80),
+            "select * from t where a = 1"
+        );
+        assert_eq!(one_line("abcdef", 4), "abc…");
+        assert_eq!(one_line("abcd", 4), "abcd");
+    }
+
+    #[test]
+    fn explain_wraps_one_statement() {
+        assert_eq!(explain_sql("  select 1 ;\n ", false), "EXPLAIN select 1");
+        assert_eq!(
+            explain_sql("update t set a = 1;", true),
+            "EXPLAIN (ANALYZE, BUFFERS) update t set a = 1"
+        );
     }
 
     #[test]

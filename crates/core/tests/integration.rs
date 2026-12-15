@@ -774,3 +774,88 @@ fn console_limits_rows_and_cancels() {
             .is_ok()
     );
 }
+
+#[test]
+fn console_tx_status_and_explain() {
+    use pgessentials_core::console::{Rejection, TxStatus};
+    let p = require_server!();
+    let db = unique("pge_sx");
+    create_db(&p, &db);
+    seed(&p, &db);
+    let mut s = ConsoleSession::new();
+    let c = Cancel::new();
+    let items = "SELECT count(*) FROM item";
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Idle);
+    s.run(&p, &db, "SELECT 1", &[], &c).unwrap();
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Idle);
+
+    // EXPLAIN ANALYZE runs the statement and rolls it back.
+    let plan = s
+        .explain(&p, &db, "DELETE FROM item;", true, &[], &c)
+        .unwrap();
+    assert!(
+        plan.iter().any(|l| l.contains("Delete on item")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter().any(|l| l.contains("Execution Time")),
+        "{plan:?}"
+    );
+    assert_eq!(count(&p, &db, items), 500);
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Idle);
+
+    // Inside an open transaction it rolls back only itself.
+    s.run(
+        &p,
+        &db,
+        "BEGIN; UPDATE item SET name = 'x' WHERE id = 1",
+        &[],
+        &c,
+    )
+    .unwrap();
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Open);
+    s.explain(&p, &db, "DELETE FROM item", true, &[], &c)
+        .unwrap();
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Open);
+    s.run(&p, &db, "COMMIT", &[], &c).unwrap();
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Idle);
+    assert_eq!(count(&p, &db, items), 500);
+    assert_eq!(
+        count(&p, &db, "SELECT count(*) FROM item WHERE name = 'x'"),
+        1
+    );
+
+    // Plain EXPLAIN only plans; a trailing comment is fine.
+    let plan = s
+        .explain(
+            &p,
+            &db,
+            "SELECT * FROM item WHERE id = 1 -- one row",
+            false,
+            &[],
+            &c,
+        )
+        .unwrap();
+    assert!(plan.iter().any(|l| l.contains("item")), "{plan:?}");
+    assert!(!plan.iter().any(|l| l.contains("Execution Time")));
+
+    // A failing EXPLAIN ANALYZE leaves no transaction behind.
+    assert!(
+        s.explain(&p, &db, "SELECT * FROM missing_table", true, &[], &c)
+            .is_err()
+    );
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Idle);
+    assert!(matches!(
+        s.explain(&p, &db, "SELECT 1; SELECT 2", false, &[], &c),
+        Err(Error::SqlRejected(Rejection::NotSingleStatement(2)))
+    ));
+
+    // A failed statement inside a transaction leaves it failed until ROLLBACK.
+    s.run(&p, &db, "BEGIN", &[], &c).unwrap();
+    assert!(s.run(&p, &db, "SELECT 1/0", &[], &c).is_err());
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Failed);
+    s.run(&p, &db, "ROLLBACK", &[], &c).unwrap();
+    assert_eq!(s.tx_status().unwrap(), TxStatus::Idle);
+    drop(s);
+    drop_db(&p, &db);
+}

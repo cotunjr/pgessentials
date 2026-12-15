@@ -107,8 +107,40 @@ pub(crate) struct ConsoleState {
 }
 
 impl ConsoleState {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
-        let editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
+    pub(crate) fn new(lang: Lang, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("sql")
+                .line_number(true)
+        });
+        let grid = cx.new(|cx| {
+            TableState::new(
+                ResultDelegate {
+                    result: None,
+                    null: lang.s().null,
+                },
+                window,
+                cx,
+            )
+            .cell_selectable(true)
+            .sortable(false)
+            .col_movable(false)
+        });
+        let subs = vec![cx.subscribe_in(
+            &editor,
+            window,
+            |this: &mut MainView, _, ev: &InputEvent, window, cx| {
+                if matches!(
+                    ev,
+                    InputEvent::PressEnter {
+                        secondary: true,
+                        ..
+                    }
+                ) {
+                    this.run_console(window, cx);
+                }
+            },
+        )];
         Self {
             editor,
             session: Arc::new(Mutex::new(ConsoleSession::new())),
@@ -202,6 +234,48 @@ impl MainView {
     }
 
     fn run_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let sql = self.console_text(cx);
+        self.console.history.push(&sql);
+        let title = self.s().run_sql;
+        self.submit_console(title, Job::Run(sql), window, cx);
+    }
+
+    fn explain_console(&mut self, analyze: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let sql = self.console_text(cx);
+        self.console.history.push(&sql);
+        let s = self.s();
+        let title = if analyze {
+            s.explain_analyze
+        } else {
+            s.explain
+        };
+        self.submit_console(title, Job::Explain { sql, analyze }, window, cx);
+    }
+
+    /// Ends the open transaction with `COMMIT` or `ROLLBACK`.
+    fn end_transaction(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.s();
+        let (title, sql) = if commit {
+            (s.commit, "COMMIT")
+        } else {
+            (s.rollback, "ROLLBACK")
+        };
+        self.submit_console(title, Job::Run(sql.into()), window, cx);
+    }
+
+    fn submit_console(
+        &mut self,
+        title: &str,
+        job: Job,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(conn), Some(db)) = (&self.conn, self.selected.clone()) else {
             return;
         };
@@ -261,7 +335,89 @@ impl MainView {
         );
     }
 
-    pub(crate) fn render_console(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn show_result(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.console.result_ix = ix;
+        let result = self.console.results.get(ix).cloned();
+        let null = self.s().null;
+        self.console.grid.update(cx, |t, cx| {
+            let d = t.delegate_mut();
+            d.result = result;
+            d.null = null;
+            t.clear_selection(cx);
+            t.refresh(cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn current_result(&self) -> Option<Arc<ResultSet>> {
+        self.console.results.get(self.console.result_ix).cloned()
+    }
+
+    fn copy_result_csv(&mut self, cx: &mut Context<Self>) {
+        let Some(rs) = self.current_result() else {
+            return;
+        };
+        let csv = browse::cells_to_csv(&rs.columns, rs.rows.iter().map(Vec::as_slice));
+        cx.write_to_clipboard(ClipboardItem::new_string(csv));
+        let text = i18n::fmt(self.s().copied_rows, &[&rs.rows.len().to_string()]);
+        self.set_status(text, false, cx);
+    }
+
+    fn export_result_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rs) = self.current_result() else {
+            return;
+        };
+        let dir: PathBuf = self
+            .config
+            .last_backup_dir
+            .clone()
+            .unwrap_or_else(|| self.profile.default_backup_dir());
+        let rx = cx.prompt_for_new_path(&dir, Some("result.csv"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let target = path.clone();
+            let rows = rs.rows.len();
+            let written = cx
+                .background_executor()
+                .spawn(async move {
+                    let csv = browse::cells_to_csv(&rs.columns, rs.rows.iter().map(Vec::as_slice));
+                    std::fs::write(&target, csv).map_err(|e| Error::io("CSV export", e))
+                })
+                .await;
+            this.update(cx, |this, cx| match written {
+                Ok(()) => {
+                    log::info(SOURCE, "SQL_CONSOLE_EXPORT")
+                        .ctx("path", path.display().to_string())
+                        .ctx("rows", rows)
+                        .write();
+                    let text = i18n::fmt(
+                        this.s().exported_rows,
+                        &[&rows.to_string(), &path.display().to_string()],
+                    );
+                    this.set_status(text, false, cx);
+                }
+                Err(e) => this.set_error(&e, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_history(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sql) = self.console.history.get(ix).map(str::to_string) else {
+            return;
+        };
+        self.console
+            .editor
+            .update(cx, |e, cx| e.set_value(sql, window, cx));
+        self.console.show_history = false;
+        cx.notify();
+    }
+
+    fn render_tx_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.s();
         let theme = cx.theme();
         let db = self.console.tx_db.clone().unwrap_or_default();
