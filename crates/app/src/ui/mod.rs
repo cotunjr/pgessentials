@@ -21,6 +21,7 @@ use pgessentials_core::discovery::{self, ClientTools};
 use pgessentials_core::worker::Worker;
 use pgessentials_core::{Error, log};
 
+mod backup_form;
 mod console;
 mod explorer;
 mod forms;
@@ -812,6 +813,15 @@ impl MainView {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.start_backup(window, cx)
                         })),
+                )
+                .child(
+                    Button::new("backup-options")
+                        .small()
+                        .label(s.backup_options)
+                        .disabled(busy || !tools_ok)
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_backup_form(cx)),
+                        ),
                 )
                 .child(
                     Button::new("drop")

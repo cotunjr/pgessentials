@@ -91,6 +91,11 @@ strings! {
         "Sunucu parola istiyor. Parolayı girip yeniden bağlanın.";
     backup: "Back up", "Yedek al";
     backup_folder: "Backup folder", "Yedek klasörü";
+    backup_options: "Back up with options…", "Seçenekli yedek…";
+    backup_full: "Schema and data", "Şema ve veri";
+    backup_schema_only: "Schema only", "Yalnız şema";
+    backup_data_only: "Data only", "Yalnız veri";
+    all_tables: "All tables", "Tüm tablolar";
     backup_folder_from_db: "set by the database", "veritabanından alınır";
     change: "Change…", "Değiştir…";
     cancel: "Cancel", "İptal";

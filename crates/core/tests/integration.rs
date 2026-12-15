@@ -130,6 +130,7 @@ fn backup_creates_verified_single_entry_zip() {
         database: db.clone(),
         dir: dir.clone(),
         prefix: "pgessentials".into(),
+        options: Default::default(),
     };
     let out = backup::backup(
         &p,
@@ -162,6 +163,7 @@ fn backup_of_missing_database_fails_cleanly() {
         database: "pge_missing_db_xyz".into(),
         dir: dir.clone(),
         prefix: "p".into(),
+        options: Default::default(),
     };
     let err = backup::backup(
         &p,
@@ -189,6 +191,7 @@ fn cancelled_backup_leaves_no_files() {
         database: db.clone(),
         dir: dir.clone(),
         prefix: "p".into(),
+        options: Default::default(),
     };
     let cancel = Cancel::new();
     let c2 = cancel.clone();
@@ -217,6 +220,7 @@ fn backup_of(
         database: db.into(),
         dir: dir.into(),
         prefix: "it".into(),
+        options: Default::default(),
     };
     backup::backup(
         p,
@@ -490,6 +494,7 @@ fn drop_needs_typed_name_and_backs_up_first() {
         database: name.clone(),
         dir: dir.into(),
         prefix: "it".into(),
+        options: Default::default(),
     };
 
     // Typed name mismatch: nothing happens.
@@ -1076,4 +1081,61 @@ fn maintenance_tasks_and_cancel() {
     assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
     drop(holder);
     drop_db(&p, &db);
+}
+
+fn zip_sql(path: &std::path::Path) -> String {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    assert_eq!(z.len(), 1);
+    let mut s = String::new();
+    z.by_index(0).unwrap().read_to_string(&mut s).unwrap();
+    s
+}
+
+#[test]
+fn partial_backups_schema_data_and_tables() {
+    use pgessentials_core::backup::{BackupOptions, Content};
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let db = unique("pge_pb");
+    create_db(&p, &db);
+    seed(&p, &db);
+    let dir = scratch_dir();
+    let run = |options: BackupOptions| {
+        let req = BackupRequest {
+            database: db.clone(),
+            dir: dir.clone(),
+            prefix: "it".into(),
+            options,
+        };
+        backup::backup(&p, &tools, &req, &Cancel::new(), "op", &no_progress).unwrap()
+    };
+    let schema = run(BackupOptions {
+        content: Content::SchemaOnly,
+        tables: vec![],
+    });
+    assert!(schema.path.to_string_lossy().ends_with("_schema.zip"));
+    let sql = zip_sql(&schema.path);
+    assert!(sql.contains("CREATE TABLE public.item"));
+    assert!(!sql.contains("ürün 1"));
+
+    let data = run(BackupOptions {
+        content: Content::DataOnly,
+        tables: vec![],
+    });
+    let sql = zip_sql(&data.path);
+    assert!(!sql.contains("CREATE TABLE"));
+    assert!(sql.contains("ürün 1"));
+
+    let one = run(BackupOptions {
+        content: Content::Full,
+        tables: vec![("public".into(), "note".into())],
+    });
+    assert!(one.path.to_string_lossy().ends_with("_tables.zip"));
+    let sql = zip_sql(&one.path);
+    assert!(sql.contains("CREATE TABLE public.note"));
+    assert!(sql.contains("şeker"));
+    assert!(!sql.contains("CREATE TABLE public.item"));
+    drop_db(&p, &db);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

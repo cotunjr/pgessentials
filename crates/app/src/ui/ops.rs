@@ -7,7 +7,7 @@ use gpui_kit::component::progress::Progress as ProgressBar;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
-use pgessentials_core::backup::{self, BackupRequest};
+use pgessentials_core::backup::{self, BackupOptions, BackupRequest};
 use pgessentials_core::dblist::format_size;
 use pgessentials_core::maintenance::{self, Target, Task};
 use pgessentials_core::progress::{Phase, Progress};
@@ -53,6 +53,7 @@ pub(crate) struct BackupTarget {
     dir_fn: Option<crate::BackupDirFn>,
     fallback: PathBuf,
     prefix: String,
+    options: BackupOptions,
 }
 
 impl BackupTarget {
@@ -69,6 +70,7 @@ impl BackupTarget {
             database: db.to_string(),
             dir,
             prefix: self.prefix,
+            options: self.options,
         }
     }
 }
@@ -105,6 +107,7 @@ impl MainView {
                 .clone()
                 .unwrap_or_else(|| self.profile.default_backup_dir()),
             prefix: self.profile.backup_prefix.clone(),
+            options: BackupOptions::default(),
         }
     }
 
@@ -202,6 +205,16 @@ impl MainView {
     }
 
     pub(crate) fn start_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_backup_with(BackupOptions::default(), window, cx);
+    }
+
+    /// Backs up the selected database with `options` (partial backups).
+    pub(crate) fn start_backup_with(
+        &mut self,
+        options: BackupOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(conn), Some(db)) = (&self.conn, self.selected.clone()) else {
             return;
         };
@@ -213,7 +226,8 @@ impl MainView {
             return;
         };
         let params = conn.params.clone();
-        let target = self.backup_target();
+        let mut target = self.backup_target();
+        target.options = options;
         let title = format!("{} — {db}", self.s().backup);
         self.start_op(
             title,

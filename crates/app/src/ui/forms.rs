@@ -24,6 +24,7 @@ pub(crate) enum Form {
     Restore(RestoreForm),
     Create(CreateForm),
     Drop(DropForm),
+    Backup(super::backup_form::BackupForm),
 }
 
 pub(crate) struct RestoreForm {
@@ -52,7 +53,7 @@ pub(crate) struct DropForm {
     typed: Entity<InputState>,
 }
 
-fn panel(cx: &App) -> Div {
+pub(crate) fn panel(cx: &App) -> Div {
     v_flex()
         .gap_2()
         .p_3()
@@ -77,7 +78,7 @@ impl MainView {
         cx.notify();
     }
 
-    fn show_form(&mut self, form: Form, cx: &mut Context<Self>) {
+    pub(crate) fn show_form(&mut self, form: Form, cx: &mut Context<Self>) {
         self.form = Some(form);
         self.outcome = None;
         self.tab = 0;
@@ -658,6 +659,7 @@ impl MainView {
             Form::Restore(f) => self.render_restore(f, cx),
             Form::Create(f) => self.render_create(f, cx),
             Form::Drop(f) => self.render_drop(f, cx),
+            Form::Backup(f) => self.render_backup_form(f, cx),
         };
         self.form = Some(form);
         Some(el)
