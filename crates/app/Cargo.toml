@@ -23,6 +23,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 pgessentials-core = { version = "0.1.0", path = "../core" }
 postgres = "0.19"
 async-channel = "2.5.0"
+log = "0.4"
 
 [features]
 # In-process UI driver for verifying the UI (debug builds only; see gpui-kit docs).

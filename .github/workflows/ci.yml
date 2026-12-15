@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -41,7 +45,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 3
         run: |
-          $p = Start-Process -FilePath target/release/pgessentials.exe -ArgumentList '--smoke-test' -PassThru -Wait
+          $p = Start-Process -FilePath target/release/pgessentials.exe -ArgumentList '--smoke-test' -PassThru -Wait -RedirectStandardOutput smoke-out.txt -RedirectStandardError smoke-err.txt
+          Get-Content smoke-out.txt, smoke-err.txt
           if ($p.ExitCode -ne 0) { throw "smoke test exit code $($p.ExitCode)" }
       - name: Smoke test (first frame)
         if: runner.os == 'Linux'

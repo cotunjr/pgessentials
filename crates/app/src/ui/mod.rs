@@ -34,6 +34,11 @@ use ops::{Outcome, RunningOp};
 const SOURCE: &str = "ui";
 
 pub fn run(profile: Profile, smoke: bool) {
+    if smoke {
+        // Prints GPUI's own diagnostics (e.g. the GPU adapter it picked).
+        let _ = ::log::set_logger(&StderrLogger);
+        ::log::set_max_level(::log::LevelFilter::Info);
+    }
     let profile = Arc::new(profile);
     if let Some(dir) = dirs::data_local_dir() {
         let _ = log::init(&dir.join(&profile.app_id).join("logs"), &profile.app_id);
@@ -84,6 +89,23 @@ pub fn run(profile: Profile, smoke: bool) {
             })
             .detach();
         });
+}
+
+/// Minimal logger for `--smoke-test` runs only.
+struct StderrLogger;
+
+impl ::log::Log for StderrLogger {
+    fn enabled(&self, m: &::log::Metadata<'_>) -> bool {
+        m.level() <= ::log::Level::Info
+    }
+
+    fn log(&self, r: &::log::Record<'_>) {
+        if self.enabled(r.metadata()) {
+            eprintln!("{} {}: {}", r.level(), r.target(), r.args());
+        }
+    }
+
+    fn flush(&self) {}
 }
 
 /// A successful connection.
