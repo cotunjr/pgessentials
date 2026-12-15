@@ -267,7 +267,9 @@ pub fn dump_ddl(
     let file = dir.join(format!("ddl_{}.sql", crate::log::new_operation_id()));
     let mut cmd = Command::new(tools.pg_dump());
     params.apply_to_tool(&mut cmd);
+    // A table locked by someone else would otherwise block the pane indefinitely.
     cmd.arg("--schema-only")
+        .arg("--lock-wait-timeout=10s")
         .arg(format!("--table={}", exact_table_pattern(schema, name)))
         .arg("-f")
         .arg(&file)

@@ -19,6 +19,7 @@ pub mod discovery;
 pub mod error;
 pub mod ident;
 pub mod log;
+pub mod maintenance;
 pub mod process;
 pub mod progress;
 pub mod restore;

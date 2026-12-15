@@ -1032,3 +1032,48 @@ fn activity_shows_blocking_and_stops_sessions() {
     drop(admin);
     drop_db(&p, &db);
 }
+
+#[test]
+fn maintenance_tasks_and_cancel() {
+    use pgessentials_core::maintenance::{self, Target, Task};
+    let p = require_server!();
+    let db = unique("pge_mt");
+    create_db(&p, &db);
+    seed(&p, &db);
+    let c = Cancel::new();
+    let table = Target::Table {
+        schema: "public".into(),
+        name: "item".into(),
+    };
+    let phases = std::sync::Mutex::new(Vec::new());
+    let sink = |pr: Progress| phases.lock().unwrap().push(pr.phase);
+    for task in [Task::VacuumAnalyze, Task::Analyze, Task::Reindex] {
+        maintenance::run(&p, &db, task, &table, &c, &sink).unwrap();
+        maintenance::run(&p, &db, task, &Target::Database, &c, &sink).unwrap();
+    }
+    assert!(phases.lock().unwrap().contains(&Phase::Preparing));
+    assert!(
+        count(
+            &p,
+            &db,
+            "SELECT count(*) FROM pg_stat_user_tables WHERE relname = 'item' AND last_vacuum IS NOT NULL AND last_analyze IS NOT NULL"
+        ) == 1
+    );
+
+    // VACUUM waits behind a lock; cancelling ends it.
+    let mut holder = p.connect_to(&db).unwrap();
+    holder
+        .batch_execute("BEGIN; LOCK TABLE item IN ACCESS EXCLUSIVE MODE")
+        .unwrap();
+    let cancel = Cancel::new();
+    let c2 = cancel.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        c2.cancel();
+    });
+    let r = maintenance::run(&p, &db, Task::VacuumAnalyze, &table, &cancel, &no_progress);
+    canceller.join().unwrap();
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    drop(holder);
+    drop_db(&p, &db);
+}

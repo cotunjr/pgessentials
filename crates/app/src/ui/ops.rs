@@ -4,11 +4,12 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress as ProgressBar;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use pgessentials_core::backup::{self, BackupRequest};
 use pgessentials_core::dblist::format_size;
+use pgessentials_core::maintenance::{self, Target, Task};
 use pgessentials_core::progress::{Phase, Progress};
 use pgessentials_core::{Cancel, ConnParams, Error, log};
 
@@ -39,6 +40,9 @@ pub(crate) fn phase_text(s: &'static S, phase: Phase) -> &'static str {
         Phase::Validating => s.phase_validating,
         Phase::Swapping => s.phase_swapping,
         Phase::Dropping => s.phase_dropping,
+        Phase::Vacuuming => s.phase_vacuuming,
+        Phase::Analyzing => s.phase_analyzing,
+        Phase::Reindexing => s.phase_reindexing,
     }
 }
 
@@ -368,5 +372,73 @@ impl MainView {
                 )
             }
         }
+    }
+}
+
+impl MainView {
+    /// Starts VACUUM (ANALYZE), ANALYZE or REINDEX on the selected database
+    /// or one of its tables.
+    pub(crate) fn start_maintenance(
+        &mut self,
+        task: Task,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(conn), Some(db)) = (&self.conn, self.selected.clone()) else {
+            return;
+        };
+        let params = conn.params.clone();
+        let label = match &target {
+            Target::Database => db.clone(),
+            Target::Table { schema, name } => format!("{schema}.{name}"),
+        };
+        let title = format!("{} — {label}", task.label());
+        self.start_op(
+            title,
+            window,
+            cx,
+            move |cancel, progress| maintenance::run(&params, &db, task, &target, cancel, progress),
+            move |this, result, window, cx| match result {
+                Ok(()) => {
+                    let text = i18n::fmt(this.s().maintenance_done, &[task.label(), &label]);
+                    this.set_status(text, false, cx);
+                    this.refresh_databases(window, cx);
+                }
+                Err(e) => this.set_error(&e, cx),
+            },
+        );
+    }
+
+    /// VACUUM (ANALYZE) / ANALYZE / REINDEX buttons for `target`.
+    pub(crate) fn render_maintenance_buttons(
+        &mut self,
+        target: Target,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let busy = self.busy();
+        let mut row = h_flex().gap_2().items_center().child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.s().maintenance),
+        );
+        for (id, task) in [
+            ("maint-vacuum", Task::VacuumAnalyze),
+            ("maint-analyze", Task::Analyze),
+            ("maint-reindex", Task::Reindex),
+        ] {
+            let target = target.clone();
+            row = row.child(
+                Button::new(id)
+                    .small()
+                    .label(task.label())
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.start_maintenance(task, target.clone(), window, cx)
+                    })),
+            );
+        }
+        row.into_any_element()
     }
 }

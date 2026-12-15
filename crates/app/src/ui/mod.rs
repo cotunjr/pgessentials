@@ -844,6 +844,9 @@ impl MainView {
                         })),
                 ),
         );
+        let maintenance =
+            self.render_maintenance_buttons(pgessentials_core::maintenance::Target::Database, cx);
+        col = col.child(div().mt_2().child(maintenance));
         col.into_any_element()
     }
 

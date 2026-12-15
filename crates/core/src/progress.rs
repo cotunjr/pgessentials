@@ -14,6 +14,10 @@ pub enum Phase {
     Validating,
     Swapping,
     Dropping,
+    /// Maintenance; `done`/`total` are bytes of the relation being processed.
+    Vacuuming,
+    Analyzing,
+    Reindexing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use pgessentials_core::catalog::{self, DbObject, ObjectKind, SchemaObjects, TableDetails};
 use pgessentials_core::dblist::format_size;
+use pgessentials_core::maintenance::Target;
 use pgessentials_core::{Cancel, Error, log};
 
 use super::MainView;
@@ -457,6 +458,17 @@ impl MainView {
                 .into_any_element();
         }
         let tree = self.render_tree(cx);
+        let op_el = self.render_op(cx);
+        let table = self
+            .explorer
+            .selected
+            .as_ref()
+            .filter(|o| o.kind == ObjectKind::Table)
+            .map(|o| Target::Table {
+                schema: o.schema.clone(),
+                name: o.name.clone(),
+            });
+        let maint_el = table.map(|t| self.render_maintenance_buttons(t, cx));
         let theme = cx.theme();
         let e = &self.explorer;
         let detail: AnyElement = match &e.selected {
@@ -477,7 +489,9 @@ impl MainView {
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("{}.{}", o.schema, o.name)),
-                    );
+                    )
+                    .children(maint_el)
+                    .children(op_el);
                 if let Some(d) = &e.details {
                     col = col.child(self.render_table_details(d, cx));
                 }

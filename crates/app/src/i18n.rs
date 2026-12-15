@@ -104,6 +104,11 @@ strings! {
     phase_loading: "Loading into a temporary database…", "Geçici veritabanına yükleniyor…";
     phase_validating: "Validating…", "Doğrulanıyor…";
     phase_swapping: "Swapping databases…", "Veritabanları değiştiriliyor…";
+    phase_vacuuming: "VACUUM is running…", "VACUUM çalışıyor…";
+    phase_analyzing: "ANALYZE is running…", "ANALYZE çalışıyor…";
+    phase_reindexing: "REINDEX is running…", "REINDEX çalışıyor…";
+    maintenance: "Maintenance", "Bakım";
+    maintenance_done: "{0} finished: {1}", "{0} tamamlandı: {1}";
     phase_dropping: "Dropping…", "Siliniyor…";
     restore: "Restore…", "Geri yükle…";
     restore_title: "Restore", "Geri yükleme";
