@@ -40,6 +40,7 @@ pub struct Profile {
     pub(crate) backup_dir: Option<PathBuf>,
     pub(crate) backup_dir_fn: Option<BackupDirFn>,
     pub(crate) backup_prefix: String,
+    pub(crate) guarded_processes: Vec<String>,
     pub(crate) hidden_databases: Vec<String>,
 }
 
@@ -53,6 +54,7 @@ impl Default for Profile {
             backup_dir: None,
             backup_dir_fn: None,
             backup_prefix: "pgessentials".into(),
+            guarded_processes: Vec::new(),
             hidden_databases: vec!["template0".into(), "template1".into()],
         }
     }
@@ -105,6 +107,17 @@ impl Profile {
     /// Backup file name prefix: `<prefix>_<db>_<yyyyMMdd_HHmmss>.zip`.
     pub fn backup_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.backup_prefix = prefix.into();
+        self
+    }
+
+    /// Process names (with or without `.exe`, case-insensitive) that trigger a
+    /// "close it first" warning before drop and restore.
+    pub fn guarded_processes<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.guarded_processes = names.into_iter().map(Into::into).collect();
         self
     }
 

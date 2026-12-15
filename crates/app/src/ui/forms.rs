@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,15 +12,18 @@ use gpui_kit::*;
 
 use pgessentials_core::archive::InputFormat;
 use pgessentials_core::dblist::format_size;
-use pgessentials_core::log;
+use pgessentials_core::dbops::{self, DropRequest, Session};
 use pgessentials_core::restore::{self, InputInfo, RestoreRequest, RestoreTarget};
+use pgessentials_core::{Error, ident, log};
 
 use super::MainView;
 use super::ops::Outcome;
-use crate::i18n;
+use crate::i18n::{self, S};
 
 pub(crate) enum Form {
     Restore(RestoreForm),
+    Create(CreateForm),
+    Drop(DropForm),
 }
 
 pub(crate) struct RestoreForm {
@@ -30,9 +34,83 @@ pub(crate) struct RestoreForm {
     replace: bool,
     new_name: Entity<InputState>,
     typed: Entity<InputState>,
+    guarded: Vec<String>,
+}
+
+pub(crate) struct CreateForm {
+    name: Entity<InputState>,
+    _sub: Subscription,
+}
+
+pub(crate) struct DropForm {
+    name: String,
+    size: Option<i64>,
+    /// `None` while loading.
+    sessions: Option<Vec<Session>>,
+    guarded: Vec<String>,
+    backup_first: bool,
+    typed: Entity<InputState>,
+}
+
+fn panel(cx: &App) -> Div {
+    v_flex()
+        .gap_2()
+        .p_3()
+        .m_4()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
+fn guarded_warning(s: &'static S, guarded: &[String], cx: &App) -> Option<Div> {
+    (!guarded.is_empty()).then(|| {
+        div()
+            .text_sm()
+            .text_color(cx.theme().danger)
+            .child(i18n::fmt(s.guarded_running, &[&guarded.join(", ")]))
+    })
 }
 
 impl MainView {
+    fn close_form(&mut self, cx: &mut Context<Self>) {
+        self.form = None;
+        cx.notify();
+    }
+
+    fn show_form(&mut self, form: Form, cx: &mut Context<Self>) {
+        self.form = Some(form);
+        self.outcome = None;
+        self.tab = 0;
+        cx.notify();
+    }
+
+    /// Looks for guarded processes in the background and stores them in the
+    /// open form.
+    fn check_guarded(&mut self, cx: &mut Context<Self>) {
+        let guarded = self.profile.guarded_processes.clone();
+        if guarded.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let running = cx
+                .background_executor()
+                .spawn(async move { dbops::running_guarded(&guarded) })
+                .await;
+            this.update(cx, |this, cx| {
+                match &mut this.form {
+                    Some(Form::Restore(f)) => f.guarded = running,
+                    Some(Form::Drop(f)) => f.guarded = running,
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- restore ------------------------------------------------------
+
     pub(crate) fn pick_restore_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -76,22 +154,17 @@ impl MainView {
     ) {
         let new_name = cx.new(|cx| InputState::new(window, cx));
         let typed = cx.new(|cx| InputState::new(window, cx));
-        self.form = Some(Form::Restore(RestoreForm {
+        let form = Form::Restore(RestoreForm {
             file,
             info,
             replace_target: self.selected.clone(),
             replace: false,
             new_name,
             typed,
-        }));
-        self.outcome = None;
-        self.tab = 0;
-        cx.notify();
-    }
-
-    fn close_form(&mut self, cx: &mut Context<Self>) {
-        self.form = None;
-        cx.notify();
+            guarded: Vec::new(),
+        });
+        self.show_form(form, cx);
+        self.check_guarded(cx);
     }
 
     fn start_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -107,10 +180,8 @@ impl MainView {
         };
         // Cheap checks first, so the form stays open for a correction.
         let precheck = match &target {
-            RestoreTarget::New(n) => pgessentials_core::ident::validate_new_name(n),
-            RestoreTarget::Replace { name, typed } if typed != name => {
-                Err(pgessentials_core::Error::NameMismatch)
-            }
+            RestoreTarget::New(n) => ident::validate_new_name(n),
+            RestoreTarget::Replace { name, typed } if typed != name => Err(Error::NameMismatch),
             RestoreTarget::Replace { .. } => Ok(()),
         };
         if let Err(e) = precheck {
@@ -150,13 +221,10 @@ impl MainView {
         );
     }
 
-    pub(crate) fn render_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_restore(&self, f: &RestoreForm, cx: &mut Context<Self>) -> AnyElement {
         let s = self.s();
         let busy = self.busy();
         let theme = cx.theme();
-        let Some(Form::Restore(f)) = &self.form else {
-            return None;
-        };
         let format = match f.info.format {
             InputFormat::Zip => i18n::fmt(
                 s.format_zip,
@@ -169,13 +237,7 @@ impl MainView {
             InputFormat::PlainSql => s.format_plain.to_string(),
         };
         let replace = f.replace && f.replace_target.is_some();
-        let mut col = v_flex()
-            .gap_2()
-            .p_3()
-            .m_4()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
+        let mut col = panel(cx)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -238,6 +300,7 @@ impl MainView {
                                     .text_color(theme.warning)
                                     .child(i18n::fmt(s.replace_note, &[target])),
                             )
+                            .children(guarded_warning(s, &f.guarded, cx))
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -251,7 +314,7 @@ impl MainView {
                     )
                 });
         }
-        col = col.child(
+        col.child(
             h_flex()
                 .gap_2()
                 .justify_end()
@@ -271,7 +334,332 @@ impl MainView {
                             this.start_restore(window, cx)
                         })),
                 ),
+        )
+        .into_any_element()
+    }
+
+    // ---- create -------------------------------------------------------
+
+    pub(crate) fn open_create_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let sub = cx.subscribe_in(&name, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.start_create(window, cx);
+            }
+        });
+        name.update(cx, |n, cx| n.focus(window, cx));
+        self.show_form(Form::Create(CreateForm { name, _sub: sub }), cx);
+    }
+
+    fn start_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Form::Create(f)), Some(conn)) = (&self.form, &self.conn) else {
+            return;
+        };
+        let name = f.name.read(cx).value().trim().to_string();
+        if let Err(e) = ident::validate_new_name(&name) {
+            self.set_error(&e, cx);
+            return;
+        }
+        let params = conn.params.clone();
+        self.form = None;
+        let title = format!("{} — {name}", self.s().create_title);
+        self.start_op(
+            title,
+            window,
+            cx,
+            move |_, _| {
+                let op = log::new_operation_id();
+                dbops::create(&params, &name, &op).map(|()| name)
+            },
+            |this, result, window, cx| match result {
+                Ok(name) => {
+                    let text = i18n::fmt(this.s().created, &[&name]);
+                    this.selected = Some(name);
+                    this.set_status(text, false, cx);
+                    this.refresh_databases(window, cx);
+                }
+                Err(e) => this.set_error(&e, cx),
+            },
         );
-        Some(col.into_any_element())
+    }
+
+    fn render_create(&self, f: &CreateForm, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.s();
+        panel(cx)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(s.create_title),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(s.new_name))
+                    .child(Input::new(&f.name).small().w(px(260.))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(s.name_rule),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("create-cancel")
+                            .small()
+                            .label(s.cancel)
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.close_form(cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("create-start")
+                            .small()
+                            .primary()
+                            .label(s.create)
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.start_create(window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    // ---- drop ---------------------------------------------------------
+
+    pub(crate) fn open_drop_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(db), Some(conn)) = (self.selected_info(), &self.conn) else {
+            return;
+        };
+        let name = db.name.clone();
+        let size = db.size_bytes;
+        let params = conn.params.clone();
+        let typed = cx.new(|cx| InputState::new(window, cx));
+        self.show_form(
+            Form::Drop(DropForm {
+                name: name.clone(),
+                size,
+                sessions: None,
+                guarded: Vec::new(),
+                backup_first: true,
+                typed,
+            }),
+            cx,
+        );
+        self.check_guarded(cx);
+        cx.spawn(async move |this, cx| {
+            let sessions = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut c = params.connect()?;
+                    dbops::sessions(&mut c, &name)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(Form::Drop(f)) = &mut this.form {
+                    f.sessions = Some(sessions.unwrap_or_default());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn start_drop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Form::Drop(f)), Some(conn)) = (&self.form, &self.conn) else {
+            return;
+        };
+        let typed = f.typed.read(cx).value().trim().to_string();
+        if typed != f.name {
+            self.set_error(&Error::NameMismatch, cx);
+            return;
+        }
+        if f.backup_first
+            && let Some(problem) = self.tools_problem()
+        {
+            self.set_status(problem, true, cx);
+            return;
+        }
+        let params = conn.params.clone();
+        let tools = self.current_tools().cloned();
+        let name = f.name.clone();
+        let backup = f.backup_first.then(|| self.backup_target());
+        self.form = None;
+        let title = format!("{} — {name}", self.s().drop.trim_end_matches('…'));
+        self.start_op(
+            title,
+            window,
+            cx,
+            move |cancel, progress| {
+                let op = log::new_operation_id();
+                let req = DropRequest {
+                    backup: backup.map(|b| b.resolve(&params, &name)),
+                    name,
+                    typed,
+                };
+                let out =
+                    dbops::drop_database(&params, tools.as_ref(), &req, cancel, &op, progress);
+                out.map(|o| (req.name, o))
+            },
+            |this, result, window, cx| match result {
+                Ok((name, out)) => {
+                    let text = match &out.backup {
+                        Some(b) => i18n::fmt(
+                            this.s().dropped_with_backup,
+                            &[&name, &b.path.display().to_string()],
+                        ),
+                        None => i18n::fmt(this.s().dropped, &[&name]),
+                    };
+                    if let Some(b) = out.backup
+                        && let Some(dir) = b.path.parent()
+                    {
+                        this.config.last_backup_dir = Some(dir.to_path_buf());
+                        this.save_config();
+                    }
+                    this.selected = None;
+                    this.set_status(text, false, cx);
+                    this.refresh_databases(window, cx);
+                }
+                Err(e) => this.set_error(&e, cx),
+            },
+        );
+    }
+
+    fn render_drop(&self, f: &DropForm, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.s();
+        let theme = cx.theme();
+        let size = f
+            .size
+            .map(format_size)
+            .unwrap_or_else(|| s.unknown.to_string());
+        let mut sessions = v_flex().gap_1().text_sm().child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(s.sessions_title),
+        );
+        match &f.sessions {
+            None => sessions = sessions.child(div().text_color(theme.muted_foreground).child("…")),
+            Some(list) if list.is_empty() => {
+                sessions = sessions.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(s.no_sessions),
+                )
+            }
+            Some(list) => {
+                for (i, ses) in list.iter().enumerate() {
+                    let addr = ses
+                        .client_addr
+                        .clone()
+                        .unwrap_or_else(|| s.local_socket.to_string());
+                    let app = if ses.application.is_empty() {
+                        "—"
+                    } else {
+                        &ses.application
+                    };
+                    sessions = sessions.child(
+                        h_flex()
+                            .id(("session", i))
+                            .gap_3()
+                            .child(div().w(px(70.)).child(ses.pid.to_string()))
+                            .child(div().w(px(160.)).truncate().child(app.to_string()))
+                            .child(div().w(px(140.)).child(addr))
+                            .child(
+                                div()
+                                    .w(px(110.))
+                                    .child(ses.user.clone().unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(ses.state.clone().unwrap_or_default()),
+                            ),
+                    );
+                }
+                sessions = sessions.child(div().text_color(theme.warning).child(s.sessions_forced));
+            }
+        }
+        panel(cx)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.danger)
+                    .child(i18n::fmt(s.drop_title, &[&f.name])),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().text_color(theme.muted_foreground).child(s.size))
+                    .child(size),
+            )
+            .child(sessions)
+            .children(guarded_warning(s, &f.guarded, cx))
+            .child(
+                Checkbox::new("backup-first")
+                    .label(s.backup_first)
+                    .checked(f.backup_first)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        if let Some(Form::Drop(f)) = &mut this.form {
+                            f.backup_first = *checked;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(!f.backup_first, |c| {
+                c.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(s.no_backup_warning),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(i18n::fmt(s.type_to_confirm, &[&f.name])),
+                    )
+                    .child(Input::new(&f.typed).small().w(px(260.))),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("drop-cancel").small().label(s.cancel).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.close_form(cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new("drop-start")
+                            .small()
+                            .danger()
+                            .label(s.drop_button)
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.start_drop(window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.form.take()?;
+        let el = match &form {
+            Form::Restore(f) => self.render_restore(f, cx),
+            Form::Create(f) => self.render_create(f, cx),
+            Form::Drop(f) => self.render_drop(f, cx),
+        };
+        self.form = Some(form);
+        Some(el)
     }
 }

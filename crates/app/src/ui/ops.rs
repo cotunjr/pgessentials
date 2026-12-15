@@ -10,7 +10,7 @@ use gpui_kit::*;
 use pgessentials_core::backup::{self, BackupRequest};
 use pgessentials_core::dblist::format_size;
 use pgessentials_core::progress::{Phase, Progress};
-use pgessentials_core::{Cancel, Error, log};
+use pgessentials_core::{Cancel, ConnParams, Error, log};
 
 use super::MainView;
 use crate::i18n::{self, S};
@@ -42,6 +42,33 @@ pub(crate) fn phase_text(s: &'static S, phase: Phase) -> &'static str {
     }
 }
 
+/// Where a backup goes; resolved on the worker because the profile
+/// callback needs a connection to the database.
+pub(crate) struct BackupTarget {
+    override_dir: Option<PathBuf>,
+    dir_fn: Option<crate::BackupDirFn>,
+    fallback: PathBuf,
+    prefix: String,
+}
+
+impl BackupTarget {
+    pub(crate) fn resolve(self, params: &ConnParams, db: &str) -> BackupRequest {
+        let dir = self
+            .override_dir
+            .or_else(|| {
+                let f = self.dir_fn?;
+                let mut client = params.connect_to(db).ok()?;
+                f(&mut client, db)
+            })
+            .unwrap_or(self.fallback);
+        BackupRequest {
+            database: db.to_string(),
+            dir,
+            prefix: self.prefix,
+        }
+    }
+}
+
 impl MainView {
     pub(crate) fn busy(&self) -> bool {
         self.op.is_some()
@@ -62,6 +89,19 @@ impl MainView {
                 .clone()
                 .unwrap_or_else(|| self.profile.default_backup_dir()),
         )
+    }
+
+    pub(crate) fn backup_target(&self) -> BackupTarget {
+        BackupTarget {
+            override_dir: self.backup_dir_override.clone(),
+            dir_fn: self.profile.backup_dir_fn.clone(),
+            fallback: self
+                .config
+                .last_backup_dir
+                .clone()
+                .unwrap_or_else(|| self.profile.default_backup_dir()),
+            prefix: self.profile.backup_prefix.clone(),
+        }
     }
 
     pub(crate) fn choose_backup_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,14 +204,7 @@ impl MainView {
             return;
         };
         let params = conn.params.clone();
-        let override_dir = self.backup_dir_override.clone();
-        let fallback = self
-            .config
-            .last_backup_dir
-            .clone()
-            .unwrap_or_else(|| self.profile.default_backup_dir());
-        let dir_fn = self.profile.backup_dir_fn.clone();
-        let prefix = self.profile.backup_prefix.clone();
+        let target = self.backup_target();
         let title = format!("{} — {db}", self.s().backup);
         self.start_op(
             title,
@@ -179,18 +212,7 @@ impl MainView {
             cx,
             move |cancel, progress| {
                 let op = log::new_operation_id();
-                let dir = override_dir
-                    .or_else(|| {
-                        let f = dir_fn?;
-                        let mut client = params.connect_to(&db).ok()?;
-                        f(&mut client, &db)
-                    })
-                    .unwrap_or(fallback);
-                let req = BackupRequest {
-                    database: db,
-                    dir,
-                    prefix,
-                };
+                let req = target.resolve(&params, &db);
                 backup::backup(&params, &tools, &req, cancel, &op, progress)
             },
             |this, result, window, cx| match result {

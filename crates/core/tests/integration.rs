@@ -4,6 +4,7 @@
 
 use pgessentials_core::archive;
 use pgessentials_core::backup::{self, BackupRequest};
+use pgessentials_core::dbops::{self, DropRequest};
 use pgessentials_core::discovery::{self, ClientTools};
 use pgessentials_core::progress::{Phase, Progress};
 use pgessentials_core::restore::{self, RestoreRequest, RestoreTarget};
@@ -448,5 +449,93 @@ fn multi_entry_zip_is_rejected_before_anything_happens() {
         "{err:?}"
     );
     assert!(databases_like(&p, &name).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn create_database_rules() {
+    let p = require_server!();
+    let name = unique("pge_cr");
+    dbops::create(&p, &name, "it").unwrap();
+    assert!(dblist::database_exists(&mut p.connect().unwrap(), &name).unwrap());
+    let enc: String = p
+        .connect_to(&name)
+        .unwrap()
+        .query_one("SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname = current_database()", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(enc, "UTF8");
+    assert!(matches!(
+        dbops::create(&p, &name, "it"),
+        Err(Error::DatabaseExists(_))
+    ));
+    assert!(matches!(
+        dbops::create(&p, "Bad-Name", "it"),
+        Err(Error::InvalidName)
+    ));
+    drop_db(&p, &name);
+}
+
+#[test]
+fn drop_needs_typed_name_and_backs_up_first() {
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let name = unique("pge_dr");
+    create_db(&p, &name);
+    seed(&p, &name);
+    let dir = scratch_dir();
+    let backup_req = |dir: &std::path::Path| BackupRequest {
+        database: name.clone(),
+        dir: dir.into(),
+        prefix: "it".into(),
+    };
+
+    // Typed name mismatch: nothing happens.
+    let req = DropRequest {
+        name: name.clone(),
+        typed: format!("{name}x"),
+        backup: Some(backup_req(&dir)),
+    };
+    let r = dbops::drop_database(&p, Some(&tools), &req, &Cancel::new(), "it", &no_progress);
+    assert!(matches!(r, Err(Error::NameMismatch)));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    // Backup fails (target "folder" is a file): the drop is aborted.
+    let not_a_dir = dir.join("file");
+    std::fs::write(&not_a_dir, b"x").unwrap();
+    let req = DropRequest {
+        name: name.clone(),
+        typed: name.clone(),
+        backup: Some(backup_req(&not_a_dir)),
+    };
+    assert!(
+        dbops::drop_database(&p, Some(&tools), &req, &Cancel::new(), "it", &no_progress).is_err()
+    );
+    assert!(dblist::database_exists(&mut p.connect().unwrap(), &name).unwrap());
+    std::fs::remove_file(&not_a_dir).unwrap();
+
+    // A connected session is listed, then forced out by the drop.
+    let mut held = p.connect_to(&name).unwrap();
+    let sessions = dbops::sessions(&mut p.connect().unwrap(), &name).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].application, "pgessentials-test");
+
+    let req = DropRequest {
+        name: name.clone(),
+        typed: name.clone(),
+        backup: Some(backup_req(&dir)),
+    };
+    let out =
+        dbops::drop_database(&p, Some(&tools), &req, &Cancel::new(), "it", &no_progress).unwrap();
+    let b = out.backup.unwrap();
+    assert!(b.path.exists());
+    assert!(!dblist::database_exists(&mut p.connect().unwrap(), &name).unwrap());
+    assert!(held.simple_query("SELECT 1").is_err());
+
+    // The backup taken before the drop restores the data.
+    let back = format!("{name}_back");
+    restore_to(&p, &tools, &b.path, RestoreTarget::New(back.clone())).unwrap();
+    assert_eq!(count(&p, &back, "SELECT count(*) FROM item"), 500);
+    drop_db(&p, &back);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -661,6 +661,15 @@ impl MainView {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(
+                        Button::new("new-db")
+                            .small()
+                            .label(s.new_database)
+                            .disabled(self.conn.is_none() || busy)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_create_form(window, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("restore")
                             .small()
                             .label(s.restore)
@@ -747,16 +756,29 @@ impl MainView {
             .map(|d| d.display().to_string())
             .unwrap_or_else(|| s.backup_folder_from_db.to_string());
         col = col.child(
-            h_flex().mt_4().gap_2().child(
-                Button::new("backup")
-                    .primary()
-                    .small()
-                    .label(s.backup)
-                    .disabled(busy || !tools_ok)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.start_backup(window, cx)
-                    })),
-            ),
+            h_flex()
+                .mt_4()
+                .gap_2()
+                .child(
+                    Button::new("backup")
+                        .primary()
+                        .small()
+                        .label(s.backup)
+                        .disabled(busy || !tools_ok)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.start_backup(window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("drop")
+                        .small()
+                        .danger()
+                        .label(s.drop)
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_drop_form(window, cx)
+                        })),
+                ),
         );
         col = col.child(
             h_flex()

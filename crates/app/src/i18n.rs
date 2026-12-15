@@ -120,6 +120,25 @@ strings! {
     restore_done_new: "Restored as {0}; tables: {1}.", "{0} olarak geri yüklendi; tablo sayısı: {1}.";
     restore_done_replace: "{0} restored; tables: {1}. The previous database is kept as {2}; drop it when you no longer need it.",
         "{0} geri yüklendi; tablo sayısı: {1}. Önceki veritabanı {2} adıyla saklandı; gerek kalmayınca silebilirsiniz.";
+    new_database: "New database…", "Yeni veritabanı…";
+    create_title: "New database", "Yeni veritabanı";
+    create: "Create", "Oluştur";
+    name_rule: "Lower-case letters, digits and _; starts with a letter or _.",
+        "Küçük harf, rakam ve _; harf veya _ ile başlar.";
+    created: "Database {0} created.", "{0} veritabanı oluşturuldu.";
+    drop: "Drop…", "Sil…";
+    drop_title: "Drop {0}", "{0} silinecek";
+    sessions_title: "Connected sessions", "Bağlı oturumlar";
+    no_sessions: "No other sessions.", "Başka oturum yok.";
+    sessions_forced: "These sessions are disconnected when the database is dropped.",
+        "Veritabanı silinince bu oturumlar kesilir.";
+    local_socket: "local", "yerel";
+    guarded_running: "Close these programs first: {0}", "Önce şu programları kapatın: {0}";
+    backup_first: "Back up first (recommended)", "Önce yedek al (önerilir)";
+    no_backup_warning: "Without a backup this cannot be undone.", "Yedek olmadan bu işlem geri alınamaz.";
+    drop_button: "Drop database", "Veritabanını sil";
+    dropped: "{0} dropped.", "{0} silindi.";
+    dropped_with_backup: "{0} dropped. Backup: {1}", "{0} silindi. Yedek: {1}";
 }
 
 /// Replaces `{0}`, `{1}`, ... with `args`.
