@@ -25,6 +25,7 @@ mod console;
 mod explorer;
 mod forms;
 mod ops;
+mod server;
 mod tables;
 
 use crate::Profile;
@@ -148,6 +149,7 @@ pub struct MainView {
     pub(crate) tables: tables::TablesState,
     pub(crate) console: console::ConsoleState,
     pub(crate) explorer: explorer::ExplorerState,
+    pub(crate) server: server::ServerState,
     pub(crate) backup_dir_override: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
@@ -231,6 +233,7 @@ impl MainView {
             tables: tables::TablesState::new(lang, window, cx),
             console: console::ConsoleState::new(lang, window, cx),
             explorer: explorer::ExplorerState::new(window, cx),
+            server: server::ServerState::new(),
             backup_dir_override: None,
             _subs: subs,
         };
@@ -446,12 +449,14 @@ impl MainView {
                             ],
                         );
                         this.close_console(cx);
+                        this.reset_server(cx);
                         this.conn = Some(Connected {
                             params,
                             server_major: major,
                             server_version: version,
                         });
                         this.set_databases(dbs);
+                        this.ensure_server_polling(cx);
                         this.set_status(text, false, cx);
                     }
                     Err(e) => {
@@ -480,6 +485,7 @@ impl MainView {
         self.reset_tables();
         self.reset_explorer();
         self.close_console(cx);
+        self.reset_server(cx);
         self.conn = None;
         self.databases.clear();
         self.selected = None;
@@ -926,11 +932,18 @@ impl SelectedWhen for Button {
 impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.s();
-        let tabs = [s.overview, s.tables_tab, s.sql_tab, s.objects_tab];
+        let tabs = [
+            s.overview,
+            s.tables_tab,
+            s.sql_tab,
+            s.objects_tab,
+            s.server_tab,
+        ];
         let content = match self.tab {
             1 => self.render_tables(cx),
             2 => self.render_console(cx),
             explorer::TAB => self.render_explorer(cx),
+            server::TAB => self.render_server(cx),
             _ => self.render_overview(cx),
         };
         let theme = cx.theme();
@@ -958,6 +971,7 @@ impl Render for MainView {
                                         this.tab = *ix;
                                         this.ensure_tables_loaded(cx);
                                         this.ensure_explorer_loaded(cx);
+                                        this.ensure_server_polling(cx);
                                         cx.notify();
                                     })),
                             )

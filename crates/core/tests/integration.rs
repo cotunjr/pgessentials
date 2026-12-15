@@ -950,3 +950,85 @@ fn catalog_objects_ddl_and_details() {
     drop(c);
     drop_db(&p, &db);
 }
+
+#[test]
+fn activity_shows_blocking_and_stops_sessions() {
+    use pgessentials_core::activity::{self, Stop};
+    let p = require_server!();
+    let db = unique("pge_act");
+    create_db(&p, &db);
+    seed(&p, &db);
+    let mut holder = p.connect_to(&db).unwrap();
+    holder
+        .batch_execute("BEGIN; LOCK TABLE item IN ACCESS EXCLUSIVE MODE")
+        .unwrap();
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut waiter = p.connect_to(&db).unwrap();
+    let waiter_pid: i32 = waiter
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let blocked = std::thread::spawn(move || {
+        waiter
+            .query_one("SELECT count(*) FROM item /* bekleyen */", &[])
+            .map(|_| ())
+    });
+
+    let mut admin = p.connect_to(&db).unwrap();
+    let mut found = None;
+    for _ in 0..50 {
+        let list = activity::sessions(&mut admin).unwrap();
+        if let Some(s) = list
+            .iter()
+            .find(|s| s.pid == waiter_pid && !s.blocked_by.is_empty())
+        {
+            found = Some(s.clone());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let s = found.expect("the waiting session is listed as blocked");
+    assert_eq!(s.blocked_by, [holder_pid]);
+    assert_eq!(s.wait_event_type.as_deref(), Some("Lock"));
+    assert!(s.is_active());
+    assert!(s.query.contains("bekleyen"));
+    assert_eq!(s.database.as_deref(), Some(db.as_str()));
+    let own: i32 = admin
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    assert!(
+        !activity::sessions(&mut admin)
+            .unwrap()
+            .iter()
+            .any(|s| s.pid == own)
+    );
+
+    let waiting = activity::locks(&mut admin, waiter_pid).unwrap();
+    assert!(
+        waiting
+            .iter()
+            .any(|l| !l.granted && l.relation.as_deref() == Some("item")),
+        "{waiting:?}"
+    );
+    let held = activity::locks(&mut admin, holder_pid).unwrap();
+    assert!(
+        held.iter()
+            .any(|l| l.granted && l.mode == "AccessExclusiveLock")
+    );
+
+    // Cancel fails the waiting query; the session survives.
+    assert!(activity::stop(&mut admin, waiter_pid, Stop::CancelQuery).unwrap());
+    let err = blocked.join().unwrap().unwrap_err();
+    assert_eq!(err.code().map(|c| c.code()), Some("57014"));
+
+    // Terminate disconnects the lock holder.
+    assert!(activity::stop(&mut admin, holder_pid, Stop::Terminate).unwrap());
+    assert!(holder.batch_execute("SELECT 1").is_err());
+    assert!(!activity::stop(&mut admin, 999_999, Stop::Terminate).unwrap());
+    drop(admin);
+    drop_db(&p, &db);
+}

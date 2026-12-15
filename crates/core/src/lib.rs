@@ -4,6 +4,7 @@
 //! the backup archive format, the SQL console and the JSON-lines log.
 //! Every function here is blocking; the UI calls them from worker threads.
 
+pub mod activity;
 pub mod archive;
 pub mod backup;
 pub mod browse;
