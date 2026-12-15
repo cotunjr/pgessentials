@@ -5,6 +5,7 @@
 use pgessentials_core::archive;
 use pgessentials_core::backup::{self, BackupRequest};
 use pgessentials_core::browse::{self, Browser, Filter};
+use pgessentials_core::console::ConsoleSession;
 use pgessentials_core::dbops::{self, DropRequest};
 use pgessentials_core::discovery::{self, ClientTools};
 use pgessentials_core::progress::{Phase, Progress};
@@ -635,4 +636,141 @@ fn browse_pages_with_keyset_and_ctid() {
     assert!(ro.batch_execute("DELETE FROM log").is_err());
     drop(ro);
     drop_db(&p, &db);
+}
+
+#[test]
+fn console_autocommit_and_explicit_transactions() {
+    let p = require_server!();
+    let db = unique("pge_sq");
+    create_db(&p, &db);
+    seed(&p, &db);
+    let mut s = ConsoleSession::new();
+    let c = Cancel::new();
+    let changed = "SELECT count(*) FROM item WHERE name = 'değişti'";
+
+    // Autocommit: visible to other sessions right away.
+    let out = s
+        .run(&p, &db, "UPDATE item SET name = 'değişti' WHERE id <= 12; SELECT count(*) FROM item WHERE name = 'değişti'", &[], &c)
+        .unwrap();
+    assert_eq!(out.summary(), "UPDATE 12, SELECT 1");
+    assert_eq!(
+        out.statements[1].result.as_ref().unwrap().rows[0][0].as_deref(),
+        Some("12")
+    );
+    assert_eq!(count(&p, &db, changed), 12);
+
+    // An explicit transaction stays open across runs on the same session.
+    s.run(
+        &p,
+        &db,
+        "BEGIN; UPDATE item SET name = 'değişti' WHERE id <= 20",
+        &[],
+        &c,
+    )
+    .unwrap();
+    assert_eq!(count(&p, &db, changed), 12);
+    s.run(&p, &db, "ROLLBACK", &[], &c).unwrap();
+    assert_eq!(count(&p, &db, changed), 12);
+    s.run(&p, &db, "BEGIN; DELETE FROM note", &[], &c).unwrap();
+    s.run(&p, &db, "COMMIT", &[], &c).unwrap();
+    assert_eq!(count(&p, &db, "SELECT count(*) FROM note"), 0);
+
+    // Switching database ends an open transaction without committing it.
+    s.run(
+        &p,
+        &db,
+        "BEGIN; INSERT INTO note VALUES ('kalmaz')",
+        &[],
+        &c,
+    )
+    .unwrap();
+    s.run(&p, &p.dbname, "SELECT 1", &[], &c).unwrap();
+    assert_eq!(s.database(), Some(p.dbname.as_str()));
+    assert_eq!(count(&p, &db, "SELECT count(*) FROM note"), 0);
+    drop(s);
+    drop_db(&p, &db);
+}
+
+#[test]
+fn console_errors_and_database_statements() {
+    let p = require_server!();
+    let db = unique("pge_sf");
+    create_db(&p, &db);
+    seed(&p, &db);
+    let mut s = ConsoleSession::new();
+    let c = Cancel::new();
+    // Several statements in one run form one implicit transaction on the server.
+    match s.run(
+        &p,
+        &db,
+        "DELETE FROM note; INSERT INTO item VALUES (1, 'dup')",
+        &[],
+        &c,
+    ) {
+        Err(Error::Postgres { code, .. }) => assert_eq!(code, "23505"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&p, &db, "SELECT count(*) FROM note"), 2);
+    match s.run(&p, &db, "SELECT 1;\nSELEC 2", &[], &c) {
+        Err(Error::Postgres { code, position, .. }) => {
+            assert_eq!(code, "42601");
+            assert_eq!(position, Some(11));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The session survives errors.
+    assert_eq!(
+        s.run(&p, &db, "SELECT 1", &[], &c).unwrap().summary(),
+        "SELECT 1"
+    );
+    assert!(matches!(
+        s.run(&p, &db, "\\dt", &[], &c),
+        Err(Error::SqlRejected(_))
+    ));
+
+    // CREATE/DROP DATABASE work as single statements, as in a query tool.
+    let extra = format!("{db}_x");
+    s.run(&p, &p.dbname, &format!("CREATE DATABASE {extra}"), &[], &c)
+        .unwrap();
+    assert!(dblist::database_exists(&mut p.connect().unwrap(), &extra).unwrap());
+    s.run(&p, &p.dbname, &format!("DROP DATABASE {extra}"), &[], &c)
+        .unwrap();
+    drop(s);
+    drop_db(&p, &db);
+}
+
+#[test]
+fn console_limits_rows_and_cancels() {
+    let p = require_server!();
+    let mut s = ConsoleSession::new();
+    let out = s
+        .run(
+            &p,
+            &p.dbname,
+            "SELECT g, 'x' FROM generate_series(1, 5000) g",
+            &[],
+            &Cancel::new(),
+        )
+        .unwrap();
+    let rs = out.statements[0].result.as_ref().unwrap();
+    assert_eq!(rs.total_rows, 5000);
+    assert_eq!(rs.rows.len(), 1000);
+    assert_eq!(out.summary(), "SELECT 5000");
+
+    let cancel = Cancel::new();
+    let c2 = cancel.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        c2.cancel();
+    });
+    let started = std::time::Instant::now();
+    let r = s.run(&p, &p.dbname, "SELECT pg_sleep(30)", &[], &cancel);
+    t.join().unwrap();
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    // Still usable after a cancel.
+    assert!(
+        s.run(&p, &p.dbname, "SELECT 1", &[], &Cancel::new())
+            .is_ok()
+    );
 }

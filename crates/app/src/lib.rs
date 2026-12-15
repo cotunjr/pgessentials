@@ -10,6 +10,7 @@ mod ui;
 
 pub use pgessentials_core as core;
 pub use pgessentials_core::Text;
+pub use pgessentials_core::console::{SqlRule, Statement as SqlStatement};
 pub use postgres;
 pub use profile::{BackupDirFn, ConnectionDefaults, Profile};
 

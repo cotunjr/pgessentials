@@ -1,6 +1,7 @@
 //! UI strings, one table per language, plus rendering of core errors.
 
 use pgessentials_core::Error;
+use pgessentials_core::console::Rejection;
 use pgessentials_core::error::ArchiveProblem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +156,19 @@ strings! {
     bytes_n: "{0} bytes", "{0} bayt";
     detail_hint: "Click a cell to see its full value.", "Tam değeri görmek için bir hücreye tıklayın.";
     read_only: "read-only", "salt okunur";
+    sql_tab: "SQL", "SQL";
+    sql_hint: "Runs like a query tool: each statement is committed immediately unless you open a transaction with BEGIN. The connection stays open between runs; switching database or disconnecting ends an open transaction without committing it.",
+        "Sorgu aracı gibi çalışır: BEGIN ile transaction açmadıkça her ifade hemen kalıcı olur. Bağlantı çalıştırmalar arasında açık kalır; veritabanı değiştirmek ya da bağlantıyı kesmek açık bir transaction'ı kaydetmeden bitirir.";
+    run_sql: "Run", "Çalıştır";
+    run_done: "Query returned successfully.", "Sorgu başarıyla tamamlandı.";
+    rows_n: "({0} rows)", "({0} satır)";
+    rows_first: "(first {0} of {1} rows)", "({1} satırın ilk {0} tanesi)";
+    error_at: "Error: {0}", "Hata: {0}";
+    sqlstate_position: "SQLSTATE {0}, position {1}", "SQLSTATE {0}, konum {1}";
+    sqlstate_only: "SQLSTATE {0}", "SQLSTATE {0}";
+    rejected_empty: "Nothing to run.", "Çalıştırılacak bir şey yok.";
+    rejected_meta: "{0} is a psql command and does not work here.", "{0} bir psql komutudur, burada çalışmaz.";
+    meta_suggestion: "Use this query instead:", "Bunun yerine şu sorguyu kullanın:";
 }
 
 /// Replaces `{0}`, `{1}`, ... with `args`.
@@ -288,8 +302,28 @@ pub fn error_text(lang: Lang, e: &Error) -> String {
                 )
             }
         }
+        Error::SqlRejected(r) => rejection_text(lang, r),
         Error::Busy => pick("Another operation is running.", "Başka bir işlem sürüyor."),
         Error::Io { context, source } => format!("{context}: {source}"),
+    }
+}
+
+/// Why the SQL console refused a text, with a suggested query for psql commands.
+pub fn rejection_text(lang: Lang, r: &Rejection) -> String {
+    let s = lang.s();
+    match r {
+        Rejection::Empty => s.rejected_empty.to_string(),
+        Rejection::MetaCommand {
+            command,
+            suggestion,
+        } => {
+            let mut t = fmt(s.rejected_meta, &[command]);
+            if let Some(q) = suggestion {
+                t.push_str(&format!("\n{}\n{q}", s.meta_suggestion));
+            }
+            t
+        }
+        Rejection::Rule(text) => text.get(lang.is_tr()).to_string(),
     }
 }
 

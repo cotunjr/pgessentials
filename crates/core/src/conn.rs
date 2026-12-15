@@ -77,7 +77,12 @@ impl ConnParams {
     }
 
     fn config(&self, dbname: &str) -> Config {
-        let mut cfg = Config::new();
+        Config::from(self.async_config(dbname))
+    }
+
+    /// The same settings for an async (`tokio-postgres`) connection.
+    pub fn async_config(&self, dbname: &str) -> tokio_postgres::Config {
+        let mut cfg = tokio_postgres::Config::new();
         cfg.host(&self.host)
             .port(self.port)
             .user(&self.user)
@@ -118,7 +123,7 @@ impl ConnParams {
         }
     }
 
-    fn classify(&self, e: postgres::Error, dbname: &str) -> Error {
+    pub(crate) fn classify(&self, e: postgres::Error, dbname: &str) -> Error {
         if let Some(code) = e.code() {
             if *code == SqlState::INVALID_PASSWORD {
                 return Error::BadPassword;

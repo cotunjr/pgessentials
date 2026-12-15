@@ -1,12 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use postgres::{CancelToken, NoTls};
+type Canceller = Arc<dyn Fn() + Send + Sync>;
 
 /// Cancellation handle shared between the UI and a running operation.
 ///
 /// Child processes poll [`Cancel::is_cancelled`] and are killed; a query in
-/// progress is cancelled on the server through its registered `CancelToken`.
+/// progress is cancelled on the server through the registered canceller
+/// (a `CancelToken` call).
 #[derive(Clone, Default)]
 pub struct Cancel {
     inner: Arc<Inner>,
@@ -15,7 +16,7 @@ pub struct Cancel {
 #[derive(Default)]
 struct Inner {
     flag: AtomicBool,
-    token: Mutex<Option<CancelToken>>,
+    canceller: Mutex<Option<Canceller>>,
 }
 
 impl Cancel {
@@ -23,16 +24,18 @@ impl Cancel {
         Self::default()
     }
 
+    /// Requests cancellation. Blocks for one network round trip when a
+    /// query is registered.
     pub fn cancel(&self) {
         self.inner.flag.store(true, Ordering::SeqCst);
-        let token = self
+        let canceller = self
             .inner
-            .token
+            .canceller
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(token) = token {
-            let _ = token.cancel_query(NoTls);
+        if let Some(c) = canceller {
+            c();
         }
     }
 
@@ -49,8 +52,12 @@ impl Cancel {
         }
     }
 
-    /// Registers the query that [`Cancel::cancel`] should interrupt; `None` clears it.
-    pub fn set_token(&self, token: Option<CancelToken>) {
-        *self.inner.token.lock().unwrap_or_else(|e| e.into_inner()) = token;
+    /// Registers how to interrupt the running query; `None` clears it.
+    pub fn set_canceller(&self, canceller: Option<Canceller>) {
+        *self
+            .inner
+            .canceller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = canceller;
     }
 }

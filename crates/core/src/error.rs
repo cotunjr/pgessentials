@@ -59,6 +59,8 @@ pub enum Error {
     SwapFailed { target: String, message: String },
     #[error("swap failed and could not be reverted; the original database is {old}: {message}")]
     SwapRevertFailed { old: String, message: String },
+    #[error("SQL rejected")]
+    SqlRejected(crate::console::Rejection),
     #[error("another operation is running")]
     Busy,
     #[error("{context}: {source}")]
@@ -117,6 +119,7 @@ impl Error {
             Error::RestoreEmpty => "restore_empty",
             Error::SwapFailed { .. } => "swap_failed",
             Error::SwapRevertFailed { .. } => "swap_revert_failed",
+            Error::SqlRejected(_) => "sql_rejected",
             Error::Busy => "busy",
             Error::Io { .. } => "io",
         }

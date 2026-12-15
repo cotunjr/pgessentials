@@ -21,6 +21,7 @@ use pgessentials_core::discovery::{self, ClientTools};
 use pgessentials_core::worker::Worker;
 use pgessentials_core::{Error, log};
 
+mod console;
 mod forms;
 mod ops;
 mod tables;
@@ -121,6 +122,7 @@ pub struct MainView {
     pub(crate) outcome: Option<Outcome>,
     pub(crate) form: Option<Form>,
     pub(crate) tables: tables::TablesState,
+    pub(crate) console: console::ConsoleState,
     pub(crate) backup_dir_override: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
@@ -202,6 +204,7 @@ impl MainView {
             outcome: None,
             form: None,
             tables: tables::TablesState::new(lang, window, cx),
+            console: console::ConsoleState::new(window, cx),
             backup_dir_override: None,
             _subs: subs,
         };
@@ -416,6 +419,7 @@ impl MainView {
                                 &version,
                             ],
                         );
+                        this.close_console(cx);
                         this.conn = Some(Connected {
                             params,
                             server_major: major,
@@ -448,6 +452,7 @@ impl MainView {
 
     fn disconnect(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.reset_tables();
+        self.close_console(cx);
         self.conn = None;
         self.databases.clear();
         self.selected = None;
@@ -891,12 +896,12 @@ impl SelectedWhen for Button {
 }
 
 impl Render for MainView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = window;
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.s();
-        let tabs = [s.overview, s.tables_tab];
+        let tabs = [s.overview, s.tables_tab, s.sql_tab];
         let content = match self.tab {
             1 => self.render_tables(cx),
+            2 => self.render_console(cx),
             _ => self.render_overview(cx),
         };
         let theme = cx.theme();

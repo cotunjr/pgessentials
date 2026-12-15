@@ -10,6 +10,7 @@ pub mod browse;
 pub mod cancel;
 pub mod config;
 pub mod conn;
+pub mod console;
 pub mod dblist;
 pub mod dbops;
 pub mod discovery;

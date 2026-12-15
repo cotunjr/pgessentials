@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use pgessentials_core::console::SqlRule;
+
 /// Reads the backup folder from the selected database. Receives a connection
 /// to that database and its name; `None` falls back to the other sources.
 /// Runs on a worker thread.
@@ -42,6 +44,7 @@ pub struct Profile {
     pub(crate) backup_prefix: String,
     pub(crate) guarded_processes: Vec<String>,
     pub(crate) hidden_databases: Vec<String>,
+    pub(crate) sql_rules: Vec<SqlRule>,
 }
 
 impl Default for Profile {
@@ -56,6 +59,7 @@ impl Default for Profile {
             backup_prefix: "pgessentials".into(),
             guarded_processes: Vec::new(),
             hidden_databases: vec!["template0".into(), "template1".into()],
+            sql_rules: Vec::new(),
         }
     }
 }
@@ -128,6 +132,12 @@ impl Profile {
         S: Into<String>,
     {
         self.hidden_databases = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Extra SQL console checks on top of the built-in ones.
+    pub fn sql_rules(mut self, rules: impl IntoIterator<Item = SqlRule>) -> Self {
+        self.sql_rules = rules.into_iter().collect();
         self
     }
 
