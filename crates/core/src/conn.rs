@@ -7,11 +7,72 @@ use std::time::Duration;
 
 use postgres::config::Host;
 use postgres::error::SqlState;
-use postgres::{Client, Config, NoTls};
+use postgres::{Client, Config};
+use postgres_native_tls::MakeTlsConnector;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// TLS use, with libpq's meaning. `Prefer` and `Require` encrypt without
+/// checking the certificate; `VerifyFull` checks it against the system
+/// trust store and the host name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SslMode {
+    Disable,
+    #[default]
+    Prefer,
+    Require,
+    VerifyFull,
+}
+
+impl SslMode {
+    pub const ALL: [SslMode; 4] = [
+        SslMode::Disable,
+        SslMode::Prefer,
+        SslMode::Require,
+        SslMode::VerifyFull,
+    ];
+
+    /// The libpq `sslmode` value.
+    pub fn libpq(self) -> &'static str {
+        match self {
+            SslMode::Disable => "disable",
+            SslMode::Prefer => "prefer",
+            SslMode::Require => "require",
+            SslMode::VerifyFull => "verify-full",
+        }
+    }
+
+    pub fn from_libpq(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.libpq() == s)
+    }
+
+    fn wire(self) -> tokio_postgres::config::SslMode {
+        use tokio_postgres::config::SslMode as W;
+        match self {
+            SslMode::Disable => W::Disable,
+            SslMode::Prefer => W::Prefer,
+            SslMode::Require | SslMode::VerifyFull => W::Require,
+        }
+    }
+
+    /// The TLS connector for this mode (native TLS: SChannel, Secure
+    /// Transport or OpenSSL).
+    pub fn connector(self) -> Result<MakeTlsConnector> {
+        let mut b = native_tls::TlsConnector::builder();
+        if self != SslMode::VerifyFull {
+            b.danger_accept_invalid_certs(true)
+                .danger_accept_invalid_hostnames(true);
+        }
+        let c = b
+            .build()
+            .map_err(|e| Error::Connection(format!("TLS: {e}")))?;
+        Ok(MakeTlsConnector::new(c))
+    }
+}
 
 /// Where and as whom to connect. The password lives in memory only and is
 /// redacted from `Debug`.
@@ -26,6 +87,7 @@ pub struct ConnParams {
     pub dbname: String,
     /// `application_name` shown in `pg_stat_activity`.
     pub application_name: String,
+    pub ssl: SslMode,
 }
 
 impl fmt::Debug for ConnParams {
@@ -36,6 +98,7 @@ impl fmt::Debug for ConnParams {
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "***"))
             .field("dbname", &self.dbname)
+            .field("ssl", &self.ssl)
             .finish()
     }
 }
@@ -64,6 +127,11 @@ impl ConnParams {
                 .map(|p| String::from_utf8_lossy(p).into_owned()),
             dbname: cfg.get_dbname().unwrap_or("postgres").to_string(),
             application_name: application_name.to_string(),
+            ssl: match cfg.get_ssl_mode() {
+                postgres::config::SslMode::Disable => SslMode::Disable,
+                postgres::config::SslMode::Require => SslMode::Require,
+                _ => SslMode::Prefer,
+            },
         })
     }
 
@@ -88,7 +156,8 @@ impl ConnParams {
             .user(&self.user)
             .dbname(dbname)
             .application_name(&self.application_name)
-            .connect_timeout(CONNECT_TIMEOUT);
+            .connect_timeout(CONNECT_TIMEOUT)
+            .ssl_mode(self.ssl.wire());
         if let Some(pw) = &self.password {
             cfg.password(pw);
         }
@@ -111,7 +180,8 @@ impl ConnParams {
         if let Some(o) = options {
             cfg.options(o);
         }
-        cfg.connect(NoTls).map_err(|e| self.classify(e, dbname))
+        cfg.connect(self.ssl.connector()?)
+            .map_err(|e| self.classify(e, dbname))
     }
 
     /// A maintenance database other than `avoid` (`postgres`, else `template1`).
@@ -164,7 +234,12 @@ impl ConnParams {
             .env("PGAPPNAME", &self.application_name)
             .env_remove("PGPASSWORD")
             .env_remove("PGDATABASE")
-            .env_remove("PGSERVICE");
+            .env_remove("PGSERVICE")
+            .env("PGSSLMODE", self.ssl.libpq());
+        if self.ssl == SslMode::VerifyFull {
+            // libpq 16+: verify against the system trust store, like the app.
+            cmd.env("PGSSLROOTCERT", "system");
+        }
         if let Some(pw) = &self.password {
             cmd.env("PGPASSWORD", pw);
         }
@@ -218,5 +293,31 @@ mod tests {
             .find(|(k, _)| *k == "PGPASSWORD")
             .and_then(|(_, v)| v);
         assert_eq!(pw.unwrap(), "hunter2");
+    }
+
+    #[test]
+    fn ssl_modes() {
+        let p = ConnParams::from_conn_str("postgresql://u@h/db?sslmode=require", "t").unwrap();
+        assert_eq!(p.ssl, SslMode::Require);
+        let p = ConnParams::from_conn_str("host=h user=u", "t").unwrap();
+        assert_eq!(p.ssl, SslMode::Prefer);
+        for m in SslMode::ALL {
+            assert_eq!(SslMode::from_libpq(m.libpq()), Some(m));
+            assert!(m.connector().is_ok());
+        }
+        let mut cmd = Command::new("pg_dump");
+        ConnParams {
+            ssl: SslMode::VerifyFull,
+            ..p
+        }
+        .apply_to_tool(&mut cmd);
+        let env = |k: &str| {
+            cmd.get_envs()
+                .find(|(n, _)| *n == k)
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env("PGSSLMODE").as_deref(), Some("verify-full"));
+        assert_eq!(env("PGSSLROOTCERT").as_deref(), Some("system"));
     }
 }

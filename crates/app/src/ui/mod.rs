@@ -27,6 +27,7 @@ mod explorer;
 mod forms;
 mod ops;
 mod server;
+mod servers;
 mod tables;
 
 use crate::Profile;
@@ -151,6 +152,7 @@ pub struct MainView {
     pub(crate) console: console::ConsoleState,
     pub(crate) explorer: explorer::ExplorerState,
     pub(crate) server: server::ServerState,
+    servers: servers::ServersUi,
     pub(crate) backup_dir_override: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
@@ -208,6 +210,7 @@ impl MainView {
             },
         ));
 
+        let servers = servers::ServersUi::new(&config, profile.ssl_mode, window, cx, &mut subs);
         let mut this = Self {
             profile,
             lang,
@@ -235,6 +238,7 @@ impl MainView {
             console: console::ConsoleState::new(lang, window, cx),
             explorer: explorer::ExplorerState::new(window, cx),
             server: server::ServerState::new(),
+            servers,
             backup_dir_override: None,
             _subs: subs,
         };
@@ -386,6 +390,7 @@ impl MainView {
             password: (!password.is_empty()).then_some(password),
             dbname: self.database.read(cx).value().trim().to_string(),
             application_name: self.profile.app_id.clone(),
+            ssl: self.current_ssl(cx),
         })
     }
 
@@ -441,6 +446,7 @@ impl MainView {
                         this.config.port = Some(params.port);
                         this.config.user = Some(params.user.clone());
                         this.config.database = Some(params.dbname.clone());
+                        this.config.ssl = Some(params.ssl);
                         this.save_config();
                         let text = i18n::fmt(
                             this.s().connected_to,
@@ -567,18 +573,17 @@ impl MainView {
                 .child(Input::new(input).small().w(px(w)))
         };
         let connected = self.conn.is_some();
-        h_flex()
+        let servers = self.render_servers_row(cx);
+        let fields = h_flex()
             .flex_wrap()
             .gap_3()
-            .p_3()
             .items_end()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(field(s.host, &self.host, 170.))
             .child(field(s.port, &self.port, 70.))
             .child(field(s.user, &self.user, 130.))
             .child(field(s.password, &self.password, 130.))
             .child(field(s.database, &self.database, 130.))
+            .child(self.render_ssl_field())
             .child(
                 Button::new("connect")
                     .primary()
@@ -597,29 +602,31 @@ impl MainView {
                         .label(s.disconnect)
                         .on_click(cx.listener(Self::disconnect)),
                 )
-            })
-            .child(div().flex_1())
+            });
+        let tools = h_flex()
+            .gap_2()
+            .items_center()
+            .child(servers)
+            .child(div().text_xs().child(s.tools))
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_xs().child(s.tools))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Select::new(&self.tools_select)
-                                    .small()
-                                    .w(px(220.))
-                                    .placeholder("—"),
-                            )
-                            .child(
-                                Button::new("tools-folder")
-                                    .small()
-                                    .label(s.choose_folder)
-                                    .on_click(cx.listener(Self::choose_tools_folder)),
-                            ),
-                    ),
+                Select::new(&self.tools_select)
+                    .small()
+                    .w(px(220.))
+                    .placeholder("—"),
             )
+            .child(
+                Button::new("tools-folder")
+                    .small()
+                    .label(s.choose_folder)
+                    .on_click(cx.listener(Self::choose_tools_folder)),
+            );
+        v_flex()
+            .gap_2()
+            .p_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(fields)
+            .child(tools)
     }
 
     fn render_db_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1139,3 +1139,63 @@ fn partial_backups_schema_data_and_tables() {
     drop_db(&p, &db);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Needs `PGESSENTIALS_TEST_TLS_URL`: a TCP server with `ssl=on` and a
+/// self-signed certificate.
+#[test]
+fn tls_modes_against_a_self_signed_server() {
+    use pgessentials_core::conn::SslMode;
+    let Ok(url) = std::env::var("PGESSENTIALS_TEST_TLS_URL") else {
+        eprintln!("PGESSENTIALS_TEST_TLS_URL not set; skipping");
+        return;
+    };
+    let base = ConnParams::from_conn_str(&url, "pgessentials-test").unwrap();
+    let encrypted = |ssl| {
+        let p = ConnParams {
+            ssl,
+            ..base.clone()
+        };
+        p.connect().map(|mut c| {
+            c.query_one(
+                "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        })
+    };
+    assert!(!encrypted(SslMode::Disable).unwrap());
+    assert!(encrypted(SslMode::Prefer).unwrap());
+    assert!(encrypted(SslMode::Require).unwrap());
+    // The certificate is not trusted by the system.
+    assert!(encrypted(SslMode::VerifyFull).is_err());
+
+    // The console session and its cancel request use the same TLS mode.
+    let p = ConnParams {
+        ssl: SslMode::Require,
+        ..base
+    };
+    let mut s = ConsoleSession::new();
+    let out = s
+        .run(
+            &p,
+            &p.dbname,
+            "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+            &[],
+            &Cancel::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        out.statements[0].result.as_ref().unwrap().rows[0][0].as_deref(),
+        Some("t")
+    );
+    let cancel = Cancel::new();
+    let c2 = cancel.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        c2.cancel();
+    });
+    let r = s.run(&p, &p.dbname, "SELECT pg_sleep(10)", &[], &cancel);
+    t.join().unwrap();
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+}

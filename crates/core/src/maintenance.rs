@@ -5,8 +5,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use postgres::NoTls;
-
 use crate::cancel::Cancel;
 use crate::conn::ConnParams;
 use crate::error::{Error, Result};
@@ -127,8 +125,9 @@ fn execute(
     let pid: i32 = client.query_one("SELECT pg_backend_pid()", &[])?.get(0);
     let mut monitor = params.connect_to(database)?;
     let token = client.cancel_token();
+    let tls = params.ssl.connector()?;
     cancel.set_canceller(Some(Arc::new(move || {
-        let _ = token.cancel_query(NoTls);
+        let _ = token.cancel_query(tls.clone());
     })));
     cancel.check()?;
     let sql = command_sql(task, target, database);

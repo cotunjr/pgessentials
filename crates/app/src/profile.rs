@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use pgessentials_core::conn::SslMode;
 use pgessentials_core::console::SqlRule;
 
 /// Reads the backup folder from the selected database. Receives a connection
@@ -45,6 +46,7 @@ pub struct Profile {
     pub(crate) guarded_processes: Vec<String>,
     pub(crate) hidden_databases: Vec<String>,
     pub(crate) sql_rules: Vec<SqlRule>,
+    pub(crate) ssl_mode: SslMode,
 }
 
 impl Default for Profile {
@@ -60,6 +62,7 @@ impl Default for Profile {
             guarded_processes: Vec::new(),
             hidden_databases: vec!["template0".into(), "template1".into()],
             sql_rules: Vec::new(),
+            ssl_mode: SslMode::Prefer,
         }
     }
 }
@@ -138,6 +141,12 @@ impl Profile {
     /// Extra SQL console checks on top of the built-in ones.
     pub fn sql_rules(mut self, rules: impl IntoIterator<Item = SqlRule>) -> Self {
         self.sql_rules = rules.into_iter().collect();
+        self
+    }
+
+    /// SSL mode preselected until the user picks one (default `Prefer`).
+    pub fn ssl_mode(mut self, mode: SslMode) -> Self {
+        self.ssl_mode = mode;
         self
     }
 

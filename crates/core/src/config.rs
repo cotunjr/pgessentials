@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::conn::SslMode;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -17,6 +19,40 @@ pub struct Config {
     pub last_backup_dir: Option<PathBuf>,
     /// Client tools folder chosen in the UI.
     pub tools_dir: Option<PathBuf>,
+    pub ssl: Option<SslMode>,
+    /// Saved servers, sorted by name. Never a password.
+    pub servers: Vec<ServerProfile>,
+}
+
+/// A saved server: everything needed to connect except the password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerProfile {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: String,
+    #[serde(default)]
+    pub ssl: SslMode,
+}
+
+impl Config {
+    pub fn server(&self, name: &str) -> Option<&ServerProfile> {
+        self.servers.iter().find(|s| s.name == name)
+    }
+
+    /// Adds `profile`, replacing a saved server of the same name.
+    pub fn upsert_server(&mut self, profile: ServerProfile) {
+        self.servers.retain(|s| s.name != profile.name);
+        self.servers.push(profile);
+        self.servers.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    pub fn remove_server(&mut self, name: &str) -> bool {
+        let before = self.servers.len();
+        self.servers.retain(|s| s.name != name);
+        self.servers.len() != before
+    }
 }
 
 /// `<OS config dir>/<app_id>/config.toml`.
@@ -62,6 +98,45 @@ mod tests {
         };
         c.save_to(&p).unwrap();
         assert_eq!(Config::load_from(&p), c);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn server(name: &str, host: &str) -> ServerProfile {
+        ServerProfile {
+            name: name.into(),
+            host: host.into(),
+            port: 5432,
+            user: "postgres".into(),
+            database: "postgres".into(),
+            ssl: SslMode::Require,
+        }
+    }
+
+    #[test]
+    fn saved_servers() {
+        let mut c = Config::default();
+        c.upsert_server(server("şube", "10.0.0.9"));
+        c.upsert_server(server("merkez", "10.0.0.1"));
+        c.upsert_server(server("şube", "10.0.0.10"));
+        let names: Vec<&str> = c.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["merkez", "şube"]);
+        assert_eq!(c.server("şube").unwrap().host, "10.0.0.10");
+        assert!(c.remove_server("merkez"));
+        assert!(!c.remove_server("merkez"));
+
+        let dir = std::env::temp_dir().join(format!("pge_cfg_{}", crate::log::new_operation_id()));
+        let p = dir.join("config.toml");
+        c.ssl = Some(SslMode::VerifyFull);
+        c.save_to(&p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.to_lowercase().contains("password"));
+        assert!(text.contains("verify-full"));
+        assert_eq!(Config::load_from(&p), c);
+        // Files written before saved servers existed still load.
+        std::fs::write(&p, "host = \"h\"\nport = 1\n").unwrap();
+        let old = Config::load_from(&p);
+        assert_eq!(old.host.as_deref(), Some("h"));
+        assert!(old.servers.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

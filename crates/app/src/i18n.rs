@@ -65,6 +65,14 @@ strings! {
     password: "Password", "Parola";
     database: "Database", "Veritabanı";
     connect: "Connect", "Bağlan";
+    ssl: "SSL", "SSL";
+    saved_servers: "Saved servers", "Kayıtlı sunucular";
+    server_name: "Name", "Ad";
+    save: "Save", "Kaydet";
+    delete: "Delete", "Sil";
+    server_name_required: "Enter a name to save the server.", "Sunucuyu kaydetmek için bir ad girin.";
+    server_saved: "{0} saved.", "{0} kaydedildi.";
+    server_removed: "Removed {0}.", "{0} silindi.";
     disconnect: "Disconnect", "Bağlantıyı kes";
     connecting: "Connecting…", "Bağlanıyor…";
     connected_to: "Connected: {0} (PostgreSQL {1})", "Bağlı: {0} (PostgreSQL {1})";

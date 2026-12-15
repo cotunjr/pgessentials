@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use futures_util::{StreamExt, pin_mut};
 use sha2::{Digest, Sha256};
-use tokio_postgres::{NoTls, SimpleQueryMessage};
+use tokio_postgres::SimpleQueryMessage;
 
 use crate::cancel::Cancel;
 use crate::conn::ConnParams;
@@ -505,6 +505,8 @@ pub fn text_hash(sql: &str) -> String {
 
 struct Live {
     database: String,
+    /// For the cancel request, which opens its own connection.
+    tls: postgres_native_tls::MakeTlsConnector,
     client: tokio_postgres::Client,
     task: tokio::task::JoinHandle<std::result::Result<(), tokio_postgres::Error>>,
 }
@@ -702,15 +704,18 @@ impl ConsoleSession {
         let rt = self.rt.as_ref().expect("runtime");
         if self.live.is_none() {
             let cfg = params.async_config(database);
+            let tls = params.ssl.connector()?;
+            let connector = tls.clone();
             let (client, task) = rt.block_on(async {
                 let (client, connection) = cfg
-                    .connect(NoTls)
+                    .connect(connector)
                     .await
                     .map_err(|e| params.classify(e, database))?;
                 Ok::<_, Error>((client, tokio::spawn(connection)))
             })?;
             self.live = Some(Live {
                 database: database.to_string(),
+                tls,
                 client,
                 task,
             });
@@ -729,13 +734,14 @@ impl ConsoleSession {
             return Err(Error::Connection("connection closed".into()));
         };
         let token = live.client.cancel_token();
+        let tls = live.tls.clone();
         cancel.set_canceller(Some(Arc::new(move || {
             // Runs on the cancelling thread, outside the session runtime.
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
-                let _ = rt.block_on(token.cancel_query(NoTls));
+                let _ = rt.block_on(token.cancel_query(tls.clone()));
             }
         })));
         let result = if cancel.is_cancelled() {
