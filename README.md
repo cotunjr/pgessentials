@@ -54,10 +54,6 @@ fn main() {
 }
 ```
 
-## Türkçe
-
-pgAdmin kurmadan PostgreSQL'in temel işleri, tek ve küçük bir exe ile: veritabanlarını listeleme, oluşturma, silme (önce otomatik yedek), tek dosyalık `.zip` yedek alma, güvenli geri yükleme (önce geçici veritabanına yüklenir, eski veritabanı `_old_` adıyla saklanır), tabloya salt-okunur bakma ve pgAdmin sorgu aracı gibi SQL çalıştırma. Arayüz Türkçe ve İngilizce.
-
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
