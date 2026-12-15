@@ -139,6 +139,22 @@ strings! {
     drop_button: "Drop database", "Veritabanını sil";
     dropped: "{0} dropped.", "{0} silindi.";
     dropped_with_backup: "{0} dropped. Backup: {1}", "{0} silindi. Yedek: {1}";
+    tables_tab: "Tables", "Tablolar";
+    no_tables: "No tables.", "Tablo yok.";
+    select_table: "Select a table.", "Bir tablo seçin.";
+    rows_est: "~{0} rows", "~{0} satır";
+    filter: "Filter", "Süz";
+    apply: "Apply", "Uygula";
+    clear: "Clear", "Temizle";
+    prev_page: "Previous", "Önceki";
+    next_page: "Next", "Sonraki";
+    page_n: "Page {0}", "Sayfa {0}";
+    copy_csv: "Copy page as CSV", "Sayfayı CSV kopyala";
+    copied_rows: "{0} rows copied as CSV.", "{0} satır CSV olarak kopyalandı.";
+    null: "NULL", "NULL";
+    bytes_n: "{0} bytes", "{0} bayt";
+    detail_hint: "Click a cell to see its full value.", "Tam değeri görmek için bir hücreye tıklayın.";
+    read_only: "read-only", "salt okunur";
 }
 
 /// Replaces `{0}`, `{1}`, ... with `args`.

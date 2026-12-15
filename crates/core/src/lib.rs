@@ -6,6 +6,7 @@
 
 pub mod archive;
 pub mod backup;
+pub mod browse;
 pub mod cancel;
 pub mod config;
 pub mod conn;

@@ -4,6 +4,7 @@
 
 use pgessentials_core::archive;
 use pgessentials_core::backup::{self, BackupRequest};
+use pgessentials_core::browse::{self, Browser, Filter};
 use pgessentials_core::dbops::{self, DropRequest};
 use pgessentials_core::discovery::{self, ClientTools};
 use pgessentials_core::progress::{Phase, Progress};
@@ -538,4 +539,100 @@ fn drop_needs_typed_name_and_backs_up_first() {
     assert_eq!(count(&p, &back, "SELECT count(*) FROM item"), 500);
     drop_db(&p, &back);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn all_pages(
+    b: &mut Browser,
+    meta: &browse::TableMeta,
+    filter: Option<&Filter>,
+) -> Vec<browse::Row> {
+    let mut rows = Vec::new();
+    let mut after: Option<Vec<String>> = None;
+    loop {
+        let page = b.page(meta, filter, after.as_deref()).unwrap();
+        assert!(page.rows.len() <= browse::PAGE_SIZE);
+        let more = page.has_more;
+        after = page.rows.last().map(|r| r.key.clone());
+        rows.extend(page.rows);
+        if !more {
+            break;
+        }
+    }
+    rows
+}
+
+#[test]
+fn browse_pages_with_keyset_and_ctid() {
+    let p = require_server!();
+    let db = unique("pge_bw");
+    create_db(&p, &db);
+    exec(
+        &p,
+        &db,
+        "CREATE SCHEMA \"Satış\";
+         CREATE TABLE \"Satış\".kalem (fis text, sira int, tutar numeric, foto bytea,
+                                       PRIMARY KEY (fis, sira));
+         INSERT INTO \"Satış\".kalem
+              SELECT 'F' || (g / 25), g % 25, g * 1.5, '\\x00010203'::bytea
+                FROM generate_series(1, 450) g;
+         CREATE TABLE log (msg text);
+         INSERT INTO log SELECT 'satır ' || g FROM generate_series(1, 250) g;
+         ANALYZE;",
+    );
+    let mut b = Browser::open(&p, &db).unwrap();
+    let tables = b.tables().unwrap();
+    let names: Vec<_> = tables
+        .iter()
+        .map(|t| format!("{}.{}", t.schema, t.name))
+        .collect();
+    assert_eq!(names, vec!["Satış.kalem", "public.log"]);
+    assert_eq!(tables[0].est_rows, 450);
+
+    let kalem = b.meta(&tables[0]).unwrap();
+    assert_eq!(
+        kalem.key,
+        browse::Key::Primary(vec![
+            ("fis".into(), "text".into()),
+            ("sira".into(), "integer".into())
+        ])
+    );
+    let first = b.page(&kalem, None, None).unwrap();
+    assert_eq!(first.rows.len(), 200);
+    assert!(first.has_more);
+    // bytea shows its size only.
+    assert_eq!(first.rows[0].cells[3].as_deref(), Some("4"));
+    let rows = all_pages(&mut b, &kalem, None);
+    assert_eq!(rows.len(), 450);
+    let mut keys: Vec<_> = rows.iter().map(|r| r.key.clone()).collect();
+    keys.dedup();
+    assert_eq!(keys.len(), 450);
+
+    let f = Filter {
+        column: 0,
+        text: "f4".into(),
+    };
+    let filtered = all_pages(&mut b, &kalem, Some(&f));
+    assert!(!filtered.is_empty());
+    assert!(filtered.iter().all(|r| {
+        r.cells[0]
+            .as_deref()
+            .unwrap()
+            .to_lowercase()
+            .starts_with("f4")
+    }));
+
+    let log = b.meta(&tables[1]).unwrap();
+    assert_eq!(log.key, browse::Key::Ctid);
+    let rows = all_pages(&mut b, &log, None);
+    assert_eq!(rows.len(), 250);
+    assert_eq!(rows[0].cells[0].as_deref(), Some("satır 1"));
+    drop(b);
+
+    // The browsing session is read-only.
+    let mut ro = p
+        .connect_with(&db, Some("-c default_transaction_read_only=on"))
+        .unwrap();
+    assert!(ro.batch_execute("DELETE FROM log").is_err());
+    drop(ro);
+    drop_db(&p, &db);
 }

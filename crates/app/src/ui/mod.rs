@@ -23,6 +23,7 @@ use pgessentials_core::{Error, log};
 
 mod forms;
 mod ops;
+mod tables;
 
 use crate::Profile;
 use crate::i18n::{self, Lang};
@@ -119,6 +120,7 @@ pub struct MainView {
     pub(crate) op: Option<RunningOp>,
     pub(crate) outcome: Option<Outcome>,
     pub(crate) form: Option<Form>,
+    pub(crate) tables: tables::TablesState,
     pub(crate) backup_dir_override: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
@@ -199,6 +201,7 @@ impl MainView {
             op: None,
             outcome: None,
             form: None,
+            tables: tables::TablesState::new(lang, window, cx),
             backup_dir_override: None,
             _subs: subs,
         };
@@ -444,6 +447,7 @@ impl MainView {
     }
 
     fn disconnect(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.reset_tables();
         self.conn = None;
         self.databases.clear();
         self.selected = None;
@@ -627,6 +631,7 @@ impl MainView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.selected = Some(name.clone());
                         this.outcome = None;
+                        this.ensure_tables_loaded(cx);
                         cx.notify();
                     }))
                     .test_support(),
@@ -889,8 +894,11 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = window;
         let s = self.s();
-        let tabs = [s.overview];
-        let content = self.render_overview(cx);
+        let tabs = [s.overview, s.tables_tab];
+        let content = match self.tab {
+            1 => self.render_tables(cx),
+            _ => self.render_overview(cx),
+        };
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -914,6 +922,7 @@ impl Render for MainView {
                                     .children(tabs.into_iter().map(|t| Tab::new().label(t)))
                                     .on_click(cx.listener(|this, ix: &usize, _, cx| {
                                         this.tab = *ix;
+                                        this.ensure_tables_loaded(cx);
                                         cx.notify();
                                     })),
                             )
