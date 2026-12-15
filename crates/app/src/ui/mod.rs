@@ -52,6 +52,7 @@ pub fn run(profile: Profile, smoke: bool) {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            console::bind_keys(cx);
             let icon = profile
                 .icon_png
                 .as_ref()
@@ -226,7 +227,7 @@ impl MainView {
             outcome: None,
             form: None,
             tables: tables::TablesState::new(lang, window, cx),
-            console: console::ConsoleState::new(window, cx),
+            console: console::ConsoleState::new(lang, window, cx),
             backup_dir_override: None,
             _subs: subs,
         };

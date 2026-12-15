@@ -301,6 +301,14 @@ pub fn display_cell(value: &str) -> String {
 
 /// RFC 4180 CSV of the given rows (`NULL` as an empty field).
 pub fn to_csv(headers: &[String], rows: &[Row]) -> String {
+    cells_to_csv(headers, rows.iter().map(|r| r.cells.as_slice()))
+}
+
+/// RFC 4180 CSV of rows given as cell slices (`NULL` as an empty field).
+pub fn cells_to_csv<'a>(
+    headers: &[String],
+    rows: impl IntoIterator<Item = &'a [Option<String>]>,
+) -> String {
     fn field(out: &mut String, v: &str) {
         if v.contains([',', '"', '\n', '\r']) {
             out.push('"');
@@ -319,7 +327,7 @@ pub fn to_csv(headers: &[String], rows: &[Row]) -> String {
     }
     out.push_str("\r\n");
     for r in rows {
-        for (i, c) in r.cells.iter().enumerate() {
+        for (i, c) in r.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }

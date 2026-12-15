@@ -157,11 +157,21 @@ strings! {
     detail_hint: "Click a cell to see its full value.", "Tam değeri görmek için bir hücreye tıklayın.";
     read_only: "read-only", "salt okunur";
     sql_tab: "SQL", "SQL";
-    sql_hint: "Runs like a query tool: each statement is committed immediately unless you open a transaction with BEGIN. The connection stays open between runs; switching database or disconnecting ends an open transaction without committing it.",
-        "Sorgu aracı gibi çalışır: BEGIN ile transaction açmadıkça her ifade hemen kalıcı olur. Bağlantı çalıştırmalar arasında açık kalır; veritabanı değiştirmek ya da bağlantıyı kesmek açık bir transaction'ı kaydetmeden bitirir.";
     run_sql: "Run", "Çalıştır";
-    run_done: "Query returned successfully.", "Sorgu başarıyla tamamlandı.";
-    rows_n: "({0} rows)", "({0} satır)";
+    explain: "Explain", "Planı göster";
+    explain_analyze: "Explain analyze", "Çalıştırıp planla";
+    history: "History ({0})", "Geçmiş ({0})";
+    history_empty: "Empty", "Boş";
+    tx_open: "{0}: transaction open", "{0}: transaction açık";
+    tx_failed: "{0}: transaction failed", "{0}: transaction hatalı";
+    commit: "Commit", "Kaydet (COMMIT)";
+    rollback: "Rollback", "Geri al (ROLLBACK)";
+    result_n: "Result {0}", "Sonuç {0}";
+    copy_result_csv: "Copy as CSV", "CSV olarak kopyala";
+    export_csv: "Export CSV…", "CSV dışa aktar…";
+    exported_rows: "{0} rows saved to {1}", "{0} satır kaydedildi: {1}";
+    rejected_not_single: "EXPLAIN takes one statement; the text has {0}. Select one of them.",
+        "EXPLAIN tek ifade alır; metinde {0} ifade var. Birini seçin.";
     rows_first: "(first {0} of {1} rows)", "({1} satırın ilk {0} tanesi)";
     error_at: "Error: {0}", "Hata: {0}";
     sqlstate_position: "SQLSTATE {0}, position {1}", "SQLSTATE {0}, konum {1}";
@@ -324,6 +334,7 @@ pub fn rejection_text(lang: Lang, r: &Rejection) -> String {
             t
         }
         Rejection::Rule(text) => text.get(lang.is_tr()).to_string(),
+        Rejection::NotSingleStatement(n) => fmt(s.rejected_not_single, &[&n.to_string()]),
     }
 }
 

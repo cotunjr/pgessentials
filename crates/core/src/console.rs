@@ -5,7 +5,9 @@
 //! The text is checked before it reaches the server, after removing string
 //! literals, quoted identifiers, dollar-quoted bodies and comments.
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use futures_util::{StreamExt, pin_mut};
@@ -138,6 +140,8 @@ pub enum Rejection {
     },
     /// A profile rule.
     Rule(Text),
+    /// EXPLAIN takes exactly one statement; the text has this many.
+    NotSingleStatement(usize),
 }
 
 impl Rejection {
@@ -146,9 +150,108 @@ impl Rejection {
             Rejection::Empty => "empty",
             Rejection::MetaCommand { .. } => "meta_command",
             Rejection::Rule(_) => "profile_rule",
+            Rejection::NotSingleStatement(_) => "not_single_statement",
         }
     }
 }
+
+/// The text a run executes: the selection when it holds more than
+/// whitespace, else the whole text. `selection` is a byte range; one outside
+/// the text or off character boundaries counts as no selection.
+pub fn run_text(all: &str, selection: Range<usize>) -> &str {
+    match all.get(selection) {
+        Some(sel) if !sel.trim().is_empty() => sel,
+        _ => all,
+    }
+}
+
+/// Entries kept by [`History`].
+pub const HISTORY_LEN: usize = 50;
+
+/// Texts run in this session, newest first. Lives in memory only: SQL text is
+/// never written to disk.
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    entries: VecDeque<String>,
+}
+
+impl History {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records a run. Blank texts are skipped; running an entry again moves
+    /// it to the front instead of adding a duplicate.
+    pub fn push(&mut self, sql: &str) {
+        let sql = sql.trim();
+        if sql.is_empty() {
+            return;
+        }
+        if let Some(i) = self.entries.iter().position(|e| e == sql) {
+            self.entries.remove(i);
+        }
+        self.entries.push_front(sql.to_string());
+        self.entries.truncate(HISTORY_LEN);
+    }
+
+    pub fn get(&self, index: usize) -> Option<&str> {
+        self.entries.get(index).map(String::as_str)
+    }
+
+    /// Newest first.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// A one-line preview of a text: whitespace collapsed, cut at `max_chars`.
+pub fn one_line(sql: &str, max_chars: usize) -> String {
+    let joined = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() > max_chars {
+        let mut s: String = joined.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    } else {
+        joined
+    }
+}
+
+/// The EXPLAIN statement for one statement; the plan comes back as text.
+/// `analyze` runs the statement (the session rolls its effects back).
+pub fn explain_sql(statement: &str, analyze: bool) -> String {
+    let body = statement.trim_end_matches(|c: char| c == ';' || c.is_whitespace());
+    let body = body.trim_start();
+    if analyze {
+        format!("EXPLAIN (ANALYZE, BUFFERS) {body}")
+    } else {
+        format!("EXPLAIN {body}")
+    }
+}
+
+/// Whether the session is inside an explicit transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TxStatus {
+    /// Autocommit: nothing is pending.
+    #[default]
+    Idle,
+    /// After `BEGIN`: changes wait for `COMMIT` or `ROLLBACK`.
+    Open,
+    /// A statement failed inside the transaction; only `ROLLBACK` helps.
+    Failed,
+}
+
+/// Inside a transaction block `now()` is the time of `BEGIN`, while
+/// `statement_timestamp()` is the time of this query.
+const TX_PROBE: &str = "SELECT now() <> statement_timestamp()";
+const EXPLAIN_SAVEPOINT: &str = "pgessentials_explain";
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
@@ -478,13 +581,84 @@ impl ConsoleSession {
                     .ctx("sha", hash)
                     .write()
             }
-            Err(other) => log::warn(SOURCE, "SQL_CONSOLE_FAILED")
+            Err(e) => match Error::from(e) {
+                Error::Postgres { code, .. } if code == "25P02" => Ok(TxStatus::Failed),
+                other => Err(other),
+            },
+        }
+    }
+
+    /// Validates one statement and returns its plan as text lines.
+    /// `analyze` executes the statement inside a transaction (or a savepoint
+    /// when one is already open) that is always rolled back.
+    pub fn explain(
+        &mut self,
+        params: &ConnParams,
+        database: &str,
+        sql: &str,
+        analyze: bool,
+        rules: &[SqlRule],
+        cancel: &Cancel,
+    ) -> Result<Vec<String>> {
+        let hash = text_hash(sql);
+        let checked = validate(sql, rules).and_then(|st| match st.len() {
+            1 => Ok(()),
+            n => Err(Rejection::NotSingleStatement(n)),
+        });
+        if let Err(r) = checked {
+            log::warn(SOURCE, "SQL_CONSOLE_REJECTED")
+                .ctx("reason", r.kind())
+                .ctx("sha", hash)
+                .write();
+            return Err(Error::SqlRejected(r));
+        }
+        let explain = explain_sql(sql, analyze);
+        self.connect_live(params, database)?;
+        let wrap = if analyze {
+            match self.tx_status()? {
+                TxStatus::Idle => Some(("BEGIN".to_string(), "ROLLBACK".to_string())),
+                TxStatus::Open => Some((
+                    format!("SAVEPOINT {EXPLAIN_SAVEPOINT}"),
+                    format!(
+                        "ROLLBACK TO SAVEPOINT {EXPLAIN_SAVEPOINT}; RELEASE SAVEPOINT {EXPLAIN_SAVEPOINT}"
+                    ),
+                )),
+                // The server refuses anything but ROLLBACK; let it say so.
+                TxStatus::Failed => None,
+            }
+        } else {
+            None
+        };
+        let text = match &wrap {
+            // Newlines end a trailing `--` comment of the statement.
+            Some((open, close)) => format!("{open};\n{explain}\n;\n{close}"),
+            None => explain,
+        };
+        let statements = split_statements(&strip(&text));
+        let result = self.run_live(&text, &statements, cancel);
+        if result.is_err()
+            && let Some((_, close)) = &wrap
+        {
+            // The block is aborted (or still open after a cancel): undo it.
+            let none = Cancel::new();
+            let _ = self.run_live(close, &split_statements(close), &none);
+        }
+        match &result {
+            Ok(_) => log::info(SOURCE, "SQL_CONSOLE_EXPLAIN")
                 .ctx("database", database.to_string())
-                .ctx("errorKind", other.kind())
+                .ctx("analyze", analyze)
                 .ctx("sha", hash)
                 .write(),
+            Err(e) => log_error(database, hash, e),
         }
-        result
+        let out = result?;
+        Ok(out
+            .statements
+            .iter()
+            .filter_map(|s| s.result.as_ref())
+            .flat_map(|rs| rs.rows.iter())
+            .map(|row| row.first().cloned().flatten().unwrap_or_default())
+            .collect())
     }
 
     fn execute(
@@ -495,6 +669,12 @@ impl ConsoleSession {
         statements: &[Statement],
         cancel: &Cancel,
     ) -> Result<ConsoleOutput> {
+        self.connect_live(params, database)?;
+        self.run_live(sql, statements, cancel)
+    }
+
+    /// Opens (or reuses) the connection to `database`.
+    fn connect_live(&mut self, params: &ConnParams, database: &str) -> Result<()> {
         let stale = self
             .live
             .as_ref()
@@ -526,7 +706,19 @@ impl ConsoleSession {
                 task,
             });
         }
-        let live = self.live.as_ref().expect("connection");
+        Ok(())
+    }
+
+    /// Runs `sql` on the open connection.
+    fn run_live(
+        &mut self,
+        sql: &str,
+        statements: &[Statement],
+        cancel: &Cancel,
+    ) -> Result<ConsoleOutput> {
+        let (Some(rt), Some(live)) = (&self.rt, &self.live) else {
+            return Err(Error::Connection("connection closed".into()));
+        };
         let token = live.client.cancel_token();
         cancel.set_canceller(Some(Arc::new(move || {
             // Runs on the cancelling thread, outside the session runtime.

@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 # GPUI and gpui-component change often; pinned exactly and upgraded deliberately.
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "tree-sitter-sql"] }
 gpui-component = { version = "=1.0.0", default-features = false }
 gpui-base = { version = "=1.0.0", default-features = false }
 gpui-kit-assets = { version = "=1.0.0", default-features = false }
