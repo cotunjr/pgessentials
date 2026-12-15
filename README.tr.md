@@ -6,12 +6,16 @@ pgAdmin kurmadan PostgreSQL'in temel işleri: Windows, macOS ve Linux için tek 
 
 - Veritabanlarını boyut, bağlı oturum sayısı, sahip ve kodlama bilgisiyle listeleme
 - Veritabanı oluşturma ve silme (adı elle yazarak onay, silmeden önce otomatik yedek)
-- Düz `pg_dump` SQL'i içeren, tek dosyalık taşınabilir `.zip` yedek alma
+- Düz `pg_dump` SQL'i içeren, tek dosyalık taşınabilir `.zip` yedek alma; istenirse yalnız şema, yalnız veri ya da seçili tablolar
 - `.zip`, `.sql` veya özel biçimli (custom-format) dump dosyalarından güvenli geri yükleme: önce her zaman geçici bir veritabanına yüklenir, sonra yerine geçirilir. Canlı veritabanının üzerine asla yazılmaz; önceki veritabanı `<ad>_old_<zaman>` adıyla saklanır.
 - Tabloları salt-okunur, birincil anahtara göre sayfalanmış olarak görüntüleme; milyon satırlık tablolarda da hızlı
-- SQL sorgu aracı: ifadeler pgAdmin'in sorgu aracındaki gibi autocommit ile çalışır; `BEGIN` … `COMMIT` birden fazla çalıştırmaya yayılabilir
+- SQL sorgu aracı: ifadeler pgAdmin'in sorgu aracındaki gibi autocommit ile çalışır; `BEGIN` … `COMMIT` birden fazla çalıştırmaya yayılabilir, açık transaction rozeti ve Kaydet/Geri al düğmeleriyle. F5 ya da Ctrl/Cmd+Enter seçili metni (yoksa tümünü) çalıştırır; sözdizimi renklendirme, tabloda sonuçlar (CSV kopyalama ve dışa aktarma), bellekte sorgu geçmişi ve EXPLAIN / EXPLAIN ANALYZE (geri alınarak)
+- Nesne gezgini: şemalar, tablolar, görünümler, fonksiyonlar, sequence'lar ve indexler, DDL'leriyle; tablonun sütunları, kısıtları, indexleri ve boyutları
+- Sunucu panosu: canlı oturumlar, çalışma süresi, beklemeler, engelleyen oturumlar ve kilitler; sorguyu iptal etme ya da oturumu sonlandırma
+- Bakım: veritabanı ya da tablo için VACUUM (ANALYZE), ANALYZE ve REINDEX; ilerleme ve iptal ile
+- Kayıtlı sunucular ve SSL modları (disable, prefer, require, verify-full)
 
-Parolalar, bağlantı dizeleri, SQL metni ve hücre değerleri hiçbir zaman loga ya da diske yazılmaz.
+Parolalar, bağlantı dizeleri, SQL metni ve hücre değerleri hiçbir zaman loga yazılmaz. Parolalar ve SQL metni diske kaydedilmez.
 
 ![Genel bakış](docs/screenshots/overview.png)
 ![Tablolar](docs/screenshots/tables.png)
@@ -51,6 +55,7 @@ fn main() {
             .connection_defaults(ConnectionDefaults { port: Some(5433), ..Default::default() })
             .backup_prefix("mytool")
             .guarded_processes(["MyApp.exe"])
+            .ssl_mode(pgessentials::SslMode::Require)
             .sql_rules([SqlRule::forbid_prefix(&["TRUNCATE"], Text::new("TRUNCATE is disabled.", "TRUNCATE kapalı."))]),
     );
 }

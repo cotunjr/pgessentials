@@ -6,12 +6,16 @@ The PostgreSQL essentials, without pgAdmin: one small executable for Windows, ma
 
 - List databases with size, connected sessions, owner and encoding
 - Create and drop databases (typed-name confirmation, automatic backup before drop)
-- Back up to a portable single-entry `.zip` containing plain `pg_dump` SQL
+- Back up to a portable single-entry `.zip` containing plain `pg_dump` SQL; optionally schema only, data only or chosen tables
 - Restore safely from `.zip`, `.sql` or custom-format dumps: always into a temporary database first, then swapped in. The live database is never overwritten; the previous one is kept as `<name>_old_<time>`.
 - Browse tables read-only, paged on the primary key, fast on million-row tables
-- SQL query tool: statements run in autocommit like pgAdmin's query tool; `BEGIN` … `COMMIT` works across runs
+- SQL query tool: statements run in autocommit like pgAdmin's query tool; `BEGIN` … `COMMIT` works across runs, with an open-transaction badge and Commit/Rollback buttons. F5 or Ctrl/Cmd+Enter runs the selection (or everything), with syntax highlighting, results in a grid (copy or export as CSV), in-memory history and EXPLAIN / EXPLAIN ANALYZE (rolled back)
+- Object explorer: schemas, tables, views, functions, sequences and indexes with their DDL; columns, constraints, indexes and sizes of a table
+- Server dashboard: live sessions with running time, waits, blocking sessions and locks; cancel a query or terminate a session
+- Maintenance: VACUUM (ANALYZE), ANALYZE and REINDEX for a database or a table, with progress and cancel
+- Saved servers and SSL modes (disable, prefer, require, verify-full)
 
-Passwords, connection strings, SQL text and cell values are never written to logs or disk.
+Passwords, connection strings, SQL text and cell values are never written to logs. Passwords and SQL text are never saved to disk.
 
 ![Overview](docs/screenshots/overview.png)
 ![Tables](docs/screenshots/tables.png)
@@ -51,6 +55,7 @@ fn main() {
             .connection_defaults(ConnectionDefaults { port: Some(5433), ..Default::default() })
             .backup_prefix("mytool")
             .guarded_processes(["MyApp.exe"])
+            .ssl_mode(pgessentials::SslMode::Require)
             .sql_rules([SqlRule::forbid_prefix(&["TRUNCATE"], Text::new("TRUNCATE is disabled.", "TRUNCATE kapalı."))]),
     );
 }

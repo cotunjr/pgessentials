@@ -20,7 +20,7 @@ sys-locale = "0.3.2"
 dirs = "7.0.0"
 anyhow = "1.0.105"
 image = { version = "0.25", default-features = false, features = ["png"] }
-pgessentials-core = { version = "0.1.0", path = "../core" }
+pgessentials-core = { version = "0.2.0", path = "../core" }
 postgres = "0.19"
 async-channel = "2.5.0"
 log = "0.4"
