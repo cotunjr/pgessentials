@@ -916,13 +916,64 @@ fn catalog_objects_ddl_and_details() {
     assert!(func.contains("CREATE OR REPLACE FUNCTION"), "{func}");
     let table = catalog::ddl(&mut c, &find(ObjectKind::Table, "fiş*")).unwrap();
     assert!(
-        catalog::catalog_ddl(&mut c, &find(ObjectKind::Table, "fiş*"))
-            .unwrap()
-            .is_none()
+        table.starts_with("CREATE TABLE \"Satış\".\"fiş*\" ("),
+        "{table}"
+    );
+    assert!(
+        table.contains("\"toplam\" numeric DEFAULT 0 NOT NULL"),
+        "{table}"
+    );
+    assert!(table.contains("PRIMARY KEY (id)"), "{table}");
+    assert!(table.contains("CREATE INDEX fis_toplam"), "{table}");
+    let seq = catalog::ddl(&mut c, &find(ObjectKind::Sequence, "sira")).unwrap();
+    assert!(seq.contains("START WITH 5"), "{seq}");
+    let renk = catalog::ddl(&mut c, &find(ObjectKind::Type, "renk")).unwrap();
+    assert!(
+        renk.contains("AS ENUM (\n    'kırmızı',\n    'mavi'\n)"),
+        "{renk}"
+    );
+    let tutar = catalog::ddl(&mut c, &find(ObjectKind::Type, "tutar")).unwrap();
+    assert!(
+        tutar.starts_with("CREATE DOMAIN \"Satış\".tutar AS numeric"),
+        "{tutar}"
     );
 
     let t = find(ObjectKind::Table, "fiş*");
+    let desc = catalog::describe(&mut c, &t).unwrap();
+    assert!(
+        desc.dependents.iter().any(|d| d.kind == "view"),
+        "{:?}",
+        desc.dependents
+    );
+    assert!(desc.properties.iter().any(|p| p.key == "owner"));
+    assert!(desc.statistics.iter().any(|p| p.key == "total_size"));
+    let v = catalog::describe(&mut c, &find(ObjectKind::View, "buyuk")).unwrap();
+    assert!(
+        v.dependencies
+            .iter()
+            .any(|d| d.kind == "table column" && d.name.contains("\"fiş*\"")),
+        "{:?}",
+        v.dependencies
+    );
+    assert_eq!(catalog::count_rows(&mut c, &t).unwrap(), 0);
+    let hits = catalog::search(&mut c, "toplam").unwrap();
+    let idx = hits
+        .iter()
+        .find(|h| h.object.kind == ObjectKind::Index)
+        .expect("index hit");
+    assert_eq!(idx.object.name, "fis_toplam");
+    assert_eq!(idx.parent.as_ref().map(|p| p.oid), Some(t.oid));
+    assert!(catalog::search(&mut c, "%").unwrap().is_empty());
+    assert!(!catalog::roles(&mut c).unwrap().is_empty());
+    assert!(!catalog::tablespaces(&mut c).unwrap().is_empty());
+
     let d = catalog::table_details(&mut c, t.oid).unwrap();
+    assert_eq!(d.primary_key, ["id"]);
+    assert!(
+        d.indexes
+            .iter()
+            .any(|i| i.name == "fis_toplam" && !i.constraint)
+    );
     let cols: Vec<_> = d
         .columns
         .iter()
@@ -938,6 +989,110 @@ fn catalog_objects_ddl_and_details() {
     assert_eq!(d.indexes.len(), 2);
     assert!(d.total_bytes >= d.table_bytes + d.index_bytes - 1);
     drop(c);
+    drop_db(&p, &db);
+}
+
+#[test]
+fn object_actions_check_names_and_back_up_tables() {
+    use pgessentials_core::catalog::{self, ObjectKind};
+    use pgessentials_core::objops::{self, Action, ObjectRequest};
+    let p = require_server!();
+    let tools = tools_for(&p);
+    let db = unique("pge_obj");
+    create_db(&p, &db);
+    exec(
+        &p,
+        &db,
+        "CREATE TABLE \"Ürün x\" (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ad text);
+         INSERT INTO \"Ürün x\" (ad) SELECT 'a' FROM generate_series(1, 5);
+         CREATE MATERIALIZED VIEW ozet AS SELECT count(*) AS n FROM \"Ürün x\";
+         CREATE FUNCTION iki(x int) RETURNS int LANGUAGE sql AS 'SELECT x * 2';",
+    );
+    let mut c = catalog::connect(&p, &db).unwrap();
+    let tree = catalog::objects(&mut c).unwrap();
+    drop(c);
+    let public = tree.iter().find(|s| s.schema == "public").unwrap();
+    let find = |k| public.of_kind(k).next().unwrap().clone();
+    let table = find(ObjectKind::Table);
+    let run = |object: &catalog::DbObject, action, typed: &str, backup| {
+        let req = ObjectRequest {
+            database: db.clone(),
+            object: object.clone(),
+            action,
+            typed: typed.into(),
+            backup,
+        };
+        objops::run(&p, Some(&tools), &req, &Cancel::new(), "it", &no_progress)
+    };
+    let truncate = Action::Truncate {
+        cascade: false,
+        restart_identity: true,
+    };
+
+    // A wrong name changes nothing.
+    assert!(matches!(
+        run(&table, truncate, "Ürün", None),
+        Err(Error::NameMismatch)
+    ));
+    assert_eq!(count(&p, &db, "SELECT count(*) FROM \"Ürün x\""), 5);
+
+    // Truncate backs the table up first; the backup holds the rows.
+    let dir = scratch_dir();
+    let backup = BackupRequest {
+        database: db.clone(),
+        dir: dir.clone(),
+        prefix: "it".into(),
+        options: pgessentials_core::backup::BackupOptions {
+            tables: vec![(table.schema.clone(), table.name.clone())],
+            ..Default::default()
+        },
+    };
+    let b = run(&table, truncate, "Ürün x", Some(backup))
+        .unwrap()
+        .unwrap();
+    assert!(zip_sql(&b.path).contains("COPY public.\"Ürün x\""));
+    assert_eq!(count(&p, &db, "SELECT count(*) FROM \"Ürün x\""), 0);
+
+    // Refresh needs no name; the materialized view sees the empty table.
+    run(
+        &find(ObjectKind::MaterializedView),
+        Action::RefreshMaterializedView,
+        "",
+        None,
+    )
+    .unwrap();
+    assert_eq!(count(&p, &db, "SELECT n FROM ozet"), 0);
+
+    // A routine is confirmed by its name without arguments.
+    let func = find(ObjectKind::Function);
+    run(&func, Action::Drop { cascade: false }, "iki", None).unwrap();
+    assert_eq!(
+        count(
+            &p,
+            &db,
+            "SELECT count(*) FROM pg_proc WHERE proname = 'iki'"
+        ),
+        0
+    );
+    // The oid is gone now.
+    assert!(matches!(
+        run(&func, Action::Drop { cascade: false }, "iki", None),
+        Err(Error::ObjectNotFound(_))
+    ));
+
+    // Without CASCADE the dependent materialized view blocks the drop.
+    let plain = run(&table, Action::Drop { cascade: false }, "Ürün x", None);
+    assert!(matches!(plain, Err(Error::Postgres { ref code, .. }) if code == "2BP01"));
+    run(&table, Action::Drop { cascade: true }, "Ürün x", None).unwrap();
+    assert_eq!(
+        count(
+            &p,
+            &db,
+            "SELECT count(*) FROM pg_class WHERE relname = 'ozet'"
+        ),
+        0
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
     drop_db(&p, &db);
 }
 

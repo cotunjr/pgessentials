@@ -15,6 +15,7 @@ use pgessentials_core::backup::BackupOptions;
 use pgessentials_core::catalog::{DbObject, ObjectKind};
 use pgessentials_core::dblist::format_size;
 use pgessentials_core::dbops::{self, DropRequest, Session};
+use pgessentials_core::objops::{self, Action, ObjectRequest};
 use pgessentials_core::restore::{self, InputInfo, RestoreRequest, RestoreTarget};
 use pgessentials_core::{Error, ident, log};
 
@@ -669,7 +670,271 @@ impl MainView {
             .into_any_element()
     }
 
-    pub(crate) fn render_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    // ---- object drop / truncate -----------------------------------------
+
+    pub(crate) fn open_object_form(
+        &mut self,
+        db: String,
+        object: DbObject,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = cx.new(|cx| InputState::new(window, cx));
+        typed.update(cx, |t, cx| t.focus(window, cx));
+        let backup_first = object.kind == ObjectKind::Table;
+        self.show_form(
+            Form::Object(ObjectForm {
+                db,
+                object,
+                action,
+                backup_first,
+                typed,
+            }),
+            cx,
+        );
+    }
+
+    fn submit_object_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Form::Object(f)) = &self.form else {
+            return;
+        };
+        let typed = f.typed.read(cx).value().trim().to_string();
+        if typed != f.object.confirm_name() {
+            self.set_error(&Error::NameMismatch, cx);
+            return;
+        }
+        if f.backup_first
+            && let Some(problem) = self.tools_problem()
+        {
+            self.set_status(problem, true, cx);
+            return;
+        }
+        let backup = f.backup_first.then(|| {
+            let mut target = self.backup_target();
+            target.options = BackupOptions {
+                tables: vec![(f.object.schema.clone(), f.object.name.clone())],
+                ..Default::default()
+            };
+            target
+        });
+        let (db, object, action) = (f.db.clone(), f.object.clone(), f.action);
+        self.form = None;
+        self.start_object_action(db, object, action, typed, backup, window, cx);
+    }
+
+    /// Runs `action` on the worker; `typed` is checked again in core.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_object_action(
+        &mut self,
+        db: String,
+        object: DbObject,
+        action: Action,
+        typed: String,
+        backup: Option<super::ops::BackupTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conn) = &self.conn else { return };
+        let params = conn.params.clone();
+        let tools = self.current_tools().cloned();
+        let s = self.s();
+        let verb = match action {
+            Action::Drop { .. } => s.drop.trim_end_matches('…'),
+            Action::Truncate { .. } => s.truncate.trim_end_matches('…'),
+            Action::RefreshMaterializedView => s.refresh_matview,
+        };
+        let title = format!("{verb} — {}.{}", object.schema, object.name);
+        let req_object = object.clone();
+        let req_db = db.clone();
+        self.start_op(
+            title,
+            window,
+            cx,
+            move |cancel, progress| {
+                let op = log::new_operation_id();
+                let req = ObjectRequest {
+                    backup: backup.map(|b| b.resolve(&params, &req_db)),
+                    database: req_db,
+                    object: req_object,
+                    action,
+                    typed,
+                };
+                objops::run(&params, tools.as_ref(), &req, cancel, &op, progress)
+            },
+            move |this, result, window, cx| match result {
+                Ok(backup) => {
+                    let s = this.s();
+                    let name = format!("{}.{}", object.schema, object.name);
+                    let mut text = match action {
+                        Action::Drop { .. } => i18n::fmt(s.object_dropped, &[&name]),
+                        Action::Truncate { .. } => i18n::fmt(s.object_truncated, &[&name]),
+                        Action::RefreshMaterializedView => i18n::fmt(s.matview_refreshed, &[&name]),
+                    };
+                    if let Some(b) = backup {
+                        text = format!(
+                            "{text} {}",
+                            i18n::fmt(
+                                s.backup_done,
+                                &[
+                                    &b.path.display().to_string(),
+                                    &format_size(b.zip_bytes as i64)
+                                ]
+                            )
+                        );
+                        if let Some(dir) = b.path.parent() {
+                            this.config.last_backup_dir = Some(dir.to_path_buf());
+                            this.save_config();
+                        }
+                    }
+                    if matches!(action, Action::Drop { .. }) {
+                        this.clear_subject(&object);
+                    } else {
+                        this.refresh_subject(window, cx);
+                    }
+                    this.load_db(db.clone(), cx);
+                    this.set_status(text, false, cx);
+                }
+                Err(e) => this.set_error(&e, cx),
+            },
+        );
+    }
+
+    fn render_object_form(&self, f: &ObjectForm, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.s();
+        let theme = cx.theme();
+        let name = format!("{}.{}", f.object.schema, f.object.name);
+        let (title, cascade, restart) = match f.action {
+            Action::Drop { cascade } => (i18n::fmt(s.drop_object_title, &[&name]), cascade, None),
+            Action::Truncate {
+                cascade,
+                restart_identity,
+            } => (
+                i18n::fmt(s.truncate_title, &[&name]),
+                cascade,
+                Some(restart_identity),
+            ),
+            Action::RefreshMaterializedView => return div().into_any_element(),
+        };
+        let is_table = f.object.kind == ObjectKind::Table;
+        panel(cx)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.danger)
+                    .child(title),
+            )
+            .child(
+                Checkbox::new("obj-cascade")
+                    .label(s.cascade)
+                    .checked(cascade)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        if let Some(Form::Object(f)) = &mut this.form {
+                            match &mut f.action {
+                                Action::Drop { cascade } | Action::Truncate { cascade, .. } => {
+                                    *cascade = *checked
+                                }
+                                Action::RefreshMaterializedView => {}
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(cascade, |c| {
+                c.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(s.cascade_warning),
+                )
+            })
+            .when_some(restart, |c, restart| {
+                c.child(
+                    Checkbox::new("obj-restart")
+                        .label(s.restart_identity)
+                        .checked(restart)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Form::Object(f)) = &mut this.form
+                                && let Action::Truncate {
+                                    restart_identity, ..
+                                } = &mut f.action
+                            {
+                                *restart_identity = *checked;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .when(is_table, |c| {
+                c.child(
+                    Checkbox::new("obj-backup-first")
+                        .label(s.backup_table_first)
+                        .checked(f.backup_first)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Form::Object(f)) = &mut this.form {
+                                f.backup_first = *checked;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .when(!f.backup_first, |c| {
+                    c.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(s.no_backup_warning),
+                    )
+                })
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(i18n::fmt(s.type_to_confirm, &[f.object.confirm_name()])),
+                    )
+                    .child(Input::new(&f.typed).small().w(px(260.))),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("obj-form-cancel")
+                            .small()
+                            .label(s.cancel)
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.close_form(cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("obj-form-start")
+                            .small()
+                            .danger()
+                            .label(match f.action {
+                                Action::Truncate { .. } => s.truncate_button,
+                                _ => s.drop_button,
+                            })
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.submit_object_form(window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The open form: object forms when `object` is set (the Object tab),
+    /// the others otherwise (the Overview tab).
+    pub(crate) fn render_form(
+        &mut self,
+        object: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if matches!(self.form, Some(Form::Object(_))) != object {
+            return None;
+        }
         let form = self.form.take()?;
         let el = match &form {
             Form::Restore(f) => self.render_restore(f, cx),

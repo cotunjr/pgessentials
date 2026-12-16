@@ -211,5 +211,13 @@ mod tests {
             command_sql(Task::Reindex, &Target::Database, "My DB"),
             "REINDEX DATABASE \"My DB\""
         );
+        let i = Target::Index {
+            schema: "s".into(),
+            name: "İx".into(),
+        };
+        assert_eq!(
+            command_sql(Task::Reindex, &i, "db"),
+            "REINDEX INDEX \"s\".\"İx\""
+        );
     }
 }

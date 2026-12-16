@@ -370,7 +370,7 @@ impl MainView {
                 let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
                 let result = match job {
                     Job::Run(sql) => {
-                        JobResult::Ran(session.run(&params, &job_db, &sql, &rules, cancel))
+                        JobResult::Ran(session.run(&params, &db, &sql, &rules, cancel))
                     }
                     Job::Explain { sql, analyze } => JobResult::Plan(
                         session.explain(&params, &db, &sql, analyze, &rules, cancel),
@@ -746,6 +746,25 @@ impl MainView {
                 .child(s.not_connected)
                 .into_any_element();
         }
+        let tab_bar = self.render_query_tabs(cx);
+        let Some(editor) = self.console.tab().map(|t| t.editor.clone()) else {
+            return v_flex()
+                .size_full()
+                .p_2()
+                .gap_2()
+                .child(tab_bar)
+                .child(div().text_color(cx.theme().muted_foreground).child(
+                    if self.selected.is_some() {
+                        s.no_query_tabs
+                    } else {
+                        s.select_database
+                    },
+                ))
+                .into_any_element();
+        };
+        let op_el = self.render_op(cx);
+        let tx_el = self.render_tx_bar(cx);
+        let history_el = self.render_history(cx);
         let results_el = self.render_results(cx);
         let busy = self.busy();
         let history_label = i18n::fmt(s.history, &[&self.console.history.len().to_string()]);
@@ -753,6 +772,17 @@ impl MainView {
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &RunQuery, window, cx| this.run_console(window, cx)))
+            .on_action(cx.listener(|this, _: &ExplainQuery, window, cx| {
+                this.explain_console(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExplainAnalyzeQuery, window, cx| {
+                this.explain_console(true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExportResult, window, cx| {
+                    this.export_result_csv(window, cx)
+                }),
+            )
             .size_full()
             .p_2()
             .gap_2()
