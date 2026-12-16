@@ -20,9 +20,11 @@ pub mod error;
 pub mod ident;
 pub mod log;
 pub mod maintenance;
+pub mod objops;
 pub mod process;
 pub mod progress;
 pub mod restore;
+pub mod script;
 pub mod text;
 pub mod worker;
 

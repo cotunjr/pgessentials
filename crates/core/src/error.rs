@@ -61,6 +61,10 @@ pub enum Error {
     SwapRevertFailed { old: String, message: String },
     #[error("SQL rejected")]
     SqlRejected(crate::console::Rejection),
+    #[error("object {0} no longer exists or was renamed")]
+    ObjectNotFound(String),
+    #[error("not supported for this object")]
+    Unsupported,
     #[error("another operation is running")]
     Busy,
     #[error("{context}: {source}")]
@@ -120,6 +124,8 @@ impl Error {
             Error::SwapFailed { .. } => "swap_failed",
             Error::SwapRevertFailed { .. } => "swap_revert_failed",
             Error::SqlRejected(_) => "sql_rejected",
+            Error::ObjectNotFound(_) => "object_not_found",
+            Error::Unsupported => "unsupported",
             Error::Busy => "busy",
             Error::Io { .. } => "io",
         }

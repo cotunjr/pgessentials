@@ -51,15 +51,26 @@ pub enum Target {
         schema: String,
         name: String,
     },
+    /// One index; only REINDEX applies.
+    Index {
+        schema: String,
+        name: String,
+    },
 }
 
 /// The statement for `task` on `target` in `database`; names are quoted.
 pub fn command_sql(task: Task, target: &Target, database: &str) -> String {
-    let table = match target {
-        Target::Database => None,
-        Target::Table { schema, name } => {
-            Some(format!("{}.{}", quote_ident(schema), quote_ident(name)))
-        }
+    let (table, what) = match target {
+        Target::Database => (None, "DATABASE"),
+        Target::Table { schema, name } => (
+            Some(format!("{}.{}", quote_ident(schema), quote_ident(name))),
+            "TABLE",
+        ),
+        // VACUUM and ANALYZE reject an index; the server says so.
+        Target::Index { schema, name } => (
+            Some(format!("{}.{}", quote_ident(schema), quote_ident(name))),
+            "INDEX",
+        ),
     };
     match (task, table) {
         (Task::VacuumAnalyze, None) => "VACUUM (ANALYZE)".into(),
@@ -67,7 +78,19 @@ pub fn command_sql(task: Task, target: &Target, database: &str) -> String {
         (Task::Analyze, None) => "ANALYZE".into(),
         (Task::Analyze, Some(t)) => format!("ANALYZE {t}"),
         (Task::Reindex, None) => format!("REINDEX DATABASE {}", quote_ident(database)),
-        (Task::Reindex, Some(t)) => format!("REINDEX TABLE {t}"),
+        (Task::Reindex, Some(t)) => format!("REINDEX {what} {t}"),
+    }
+}
+
+impl Target {
+    /// `schema.name` of a table or index; `None` for the whole database.
+    pub fn label(&self) -> Option<String> {
+        match self {
+            Target::Database => None,
+            Target::Table { schema, name } | Target::Index { schema, name } => {
+                Some(format!("{schema}.{name}"))
+            }
+        }
     }
 }
 
@@ -89,10 +112,7 @@ pub fn run(
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Result<()> {
     let rep = Reporter::new(progress);
-    let table = match target {
-        Target::Database => None,
-        Target::Table { schema, name } => Some(format!("{schema}.{name}")),
-    };
+    let table = target.label();
     log::info(SOURCE, "MAINTENANCE_START")
         .ctx("database", database.to_string())
         .ctx("task", task.label())

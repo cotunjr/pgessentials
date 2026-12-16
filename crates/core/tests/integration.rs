@@ -869,7 +869,6 @@ fn console_tx_status_and_explain() {
 fn catalog_objects_ddl_and_details() {
     use pgessentials_core::catalog::{self, ObjectKind};
     let p = require_server!();
-    let tools = tools_for(&p);
     let db = unique("pge_cat");
     create_db(&p, &db);
     exec(
@@ -883,7 +882,9 @@ fn catalog_objects_ddl_and_details() {
          CREATE VIEW \"Satış\".buyuk AS SELECT * FROM \"Satış\".\"fiş*\" WHERE toplam > 100;
          CREATE MATERIALIZED VIEW \"Satış\".ozet AS SELECT count(*) FROM \"Satış\".\"fiş*\";
          CREATE SEQUENCE \"Satış\".sira START 5;
-         CREATE FUNCTION \"Satış\".iki(x int, y text) RETURNS int LANGUAGE sql AS 'SELECT x * 2';",
+         CREATE FUNCTION \"Satış\".iki(x int, y text) RETURNS int LANGUAGE sql AS 'SELECT x * 2';
+         CREATE TYPE \"Satış\".renk AS ENUM ('kırmızı', 'mavi');
+         CREATE DOMAIN \"Satış\".tutar AS numeric CHECK (VALUE >= 0);",
     );
     let mut c = catalog::connect(&p, &db).unwrap();
     let tree = catalog::objects(&mut c).unwrap();
@@ -898,43 +899,27 @@ fn catalog_objects_ddl_and_details() {
     assert_eq!(names(ObjectKind::MaterializedView), ["ozet"]);
     assert_eq!(names(ObjectKind::Sequence), ["sira"]);
     assert_eq!(names(ObjectKind::Function), ["iki(x integer, y text)"]);
-    assert!(names(ObjectKind::Index).contains(&"fis_toplam".to_string()));
+    assert_eq!(names(ObjectKind::Type), ["renk", "tutar"]);
 
     let find = |k, n: &str| s.of_kind(k).find(|o| o.name == n).unwrap().clone();
-    let view = catalog::catalog_ddl(&mut c, &find(ObjectKind::View, "buyuk"))
-        .unwrap()
-        .unwrap();
+    let view = catalog::ddl(&mut c, &find(ObjectKind::View, "buyuk")).unwrap();
     assert!(
         view.starts_with("CREATE OR REPLACE VIEW \"Satış\".\"buyuk\" AS"),
         "{view}"
     );
     assert!(view.contains("toplam > 100"), "{view}");
-    let func = catalog::catalog_ddl(
+    let func = catalog::ddl(
         &mut c,
         &find(ObjectKind::Function, "iki(x integer, y text)"),
     )
-    .unwrap()
     .unwrap();
     assert!(func.contains("CREATE OR REPLACE FUNCTION"), "{func}");
-    let idx = catalog::catalog_ddl(&mut c, &find(ObjectKind::Index, "fis_toplam"))
-        .unwrap()
-        .unwrap();
-    assert!(idx.starts_with("CREATE INDEX fis_toplam"), "{idx}");
+    let table = catalog::ddl(&mut c, &find(ObjectKind::Table, "fiş*")).unwrap();
     assert!(
         catalog::catalog_ddl(&mut c, &find(ObjectKind::Table, "fiş*"))
             .unwrap()
             .is_none()
     );
-
-    // The quoted pattern matches only `fiş*`, not `fiş`.
-    let cancel = Cancel::new();
-    let table = catalog::dump_ddl(&p, &tools, &db, "Satış", "fiş*", &cancel).unwrap();
-    assert!(table.contains("CREATE TABLE \"Satış\".\"fiş*\""), "{table}");
-    assert!(!table.contains("\"fiş\" ("), "{table}");
-    assert!(table.contains("PRIMARY KEY"), "{table}");
-    assert!(!table.contains("SET "), "{table}");
-    let seq = catalog::dump_ddl(&p, &tools, &db, "Satış", "sira", &cancel).unwrap();
-    assert!(seq.contains("CREATE SEQUENCE \"Satış\".sira"), "{seq}");
 
     let t = find(ObjectKind::Table, "fiş*");
     let d = catalog::table_details(&mut c, t.oid).unwrap();

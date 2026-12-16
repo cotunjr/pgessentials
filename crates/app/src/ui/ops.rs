@@ -4,7 +4,10 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::Progress as ProgressBar;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 
 use pgessentials_core::backup::{self, BackupOptions, BackupRequest};
@@ -40,6 +43,8 @@ pub(crate) fn phase_text(s: &'static S, phase: Phase) -> &'static str {
         Phase::Validating => s.phase_validating,
         Phase::Swapping => s.phase_swapping,
         Phase::Dropping => s.phase_dropping,
+        Phase::Truncating => s.phase_truncating,
+        Phase::Refreshing => s.phase_refreshing,
         Phase::Vacuuming => s.phase_vacuuming,
         Phase::Analyzing => s.phase_analyzing,
         Phase::Reindexing => s.phase_reindexing,
@@ -53,7 +58,7 @@ pub(crate) struct BackupTarget {
     dir_fn: Option<crate::BackupDirFn>,
     fallback: PathBuf,
     prefix: String,
-    options: BackupOptions,
+    pub(crate) options: BackupOptions,
 }
 
 impl BackupTarget {
@@ -189,14 +194,21 @@ impl MainView {
                 this.op = None;
                 // Databases may have been renamed or dropped under the browser.
                 this.reset_tables();
-                this.reset_explorer();
                 match result {
                     Ok(r) => done(this, r, window, cx),
                     // The job panicked; the worker survived.
                     Err(_) => this.set_status("internal error", true, cx),
                 }
+                // The outcome as a toast too, so it is seen from any tab.
+                if let Some(st) = &this.status {
+                    let note = if st.error {
+                        Notification::error(st.text.clone())
+                    } else {
+                        Notification::success(st.text.clone())
+                    };
+                    window.push_notification(note, cx);
+                }
                 this.ensure_tables_loaded(cx);
-                this.ensure_explorer_loaded(cx);
                 cx.notify();
             })
             .ok();
@@ -390,23 +402,21 @@ impl MainView {
 }
 
 impl MainView {
-    /// Starts VACUUM (ANALYZE), ANALYZE or REINDEX on the selected database
-    /// or one of its tables.
+    /// Starts VACUUM (ANALYZE), ANALYZE or REINDEX on database `db` or one
+    /// of its tables or indexes.
     pub(crate) fn start_maintenance(
         &mut self,
+        db: String,
         task: Task,
         target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(conn), Some(db)) = (&self.conn, self.selected.clone()) else {
+        let Some(conn) = &self.conn else {
             return;
         };
         let params = conn.params.clone();
-        let label = match &target {
-            Target::Database => db.clone(),
-            Target::Table { schema, name } => format!("{schema}.{name}"),
-        };
+        let label = target.label().unwrap_or_else(|| db.clone());
         let title = format!("{} — {label}", task.label());
         self.start_op(
             title,
@@ -449,7 +459,9 @@ impl MainView {
                     .label(task.label())
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.start_maintenance(task, target.clone(), window, cx)
+                        if let Some(db) = this.selected.clone() {
+                            this.start_maintenance(db, task, target.clone(), window, cx)
+                        }
                     })),
             );
         }

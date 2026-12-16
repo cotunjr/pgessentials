@@ -11,6 +11,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use pgessentials_core::archive::InputFormat;
+use pgessentials_core::backup::BackupOptions;
+use pgessentials_core::catalog::{DbObject, ObjectKind};
 use pgessentials_core::dblist::format_size;
 use pgessentials_core::dbops::{self, DropRequest, Session};
 use pgessentials_core::restore::{self, InputInfo, RestoreRequest, RestoreTarget};
@@ -25,6 +27,17 @@ pub(crate) enum Form {
     Create(CreateForm),
     Drop(DropForm),
     Backup(super::backup_form::BackupForm),
+    /// Drop or truncate one object; shown on the Object tab.
+    Object(ObjectForm),
+}
+
+pub(crate) struct ObjectForm {
+    db: String,
+    object: DbObject,
+    action: Action,
+    /// Back up the table first (tables only, on by default).
+    backup_first: bool,
+    typed: Entity<InputState>,
 }
 
 pub(crate) struct RestoreForm {
@@ -79,9 +92,12 @@ impl MainView {
     }
 
     pub(crate) fn show_form(&mut self, form: Form, cx: &mut Context<Self>) {
+        self.tab = match form {
+            Form::Object(_) => super::explorer::TAB,
+            _ => 0,
+        };
         self.form = Some(form);
         self.outcome = None;
-        self.tab = 0;
         cx.notify();
     }
 
@@ -660,6 +676,7 @@ impl MainView {
             Form::Create(f) => self.render_create(f, cx),
             Form::Drop(f) => self.render_drop(f, cx),
             Form::Backup(f) => self.render_backup_form(f, cx),
+            Form::Object(f) => self.render_object_form(f, cx),
         };
         self.form = Some(form);
         Some(el)

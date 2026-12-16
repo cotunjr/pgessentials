@@ -1,5 +1,6 @@
-//! The SQL tab: a query tool. Statements run in autocommit on a connection
-//! that stays open between runs.
+//! The SQL tab: query tools, one per tab, each on its own database and its
+//! own connection that stays open between runs. Statements run in
+//! autocommit unless the text opens a transaction.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,11 +25,20 @@ use crate::i18n::{self, Lang};
 const SOURCE: &str = "console";
 const CONTEXT: &str = "SqlConsole";
 
-actions!(sql_console, [RunQuery]);
+actions!(
+    sql_console,
+    [RunQuery, ExplainQuery, ExplainAnalyzeQuery, ExportResult]
+);
 
-/// F5 runs the query; Cmd/Ctrl+Enter comes from the editor as a submit.
+/// F5 runs, F7 explains, Shift+F7 explains with ANALYZE, F8 saves the
+/// result as CSV; Cmd/Ctrl+Enter comes from the editor as a submit.
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("f5", RunQuery, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("f5", RunQuery, Some(CONTEXT)),
+        KeyBinding::new("f7", ExplainQuery, Some(CONTEXT)),
+        KeyBinding::new("shift-f7", ExplainAnalyzeQuery, Some(CONTEXT)),
+        KeyBinding::new("f8", ExportResult, Some(CONTEXT)),
+    ]);
 }
 
 /// Grid contents for one result set.
@@ -87,12 +98,12 @@ impl TableDelegate for ResultDelegate {
     }
 }
 
-pub(crate) struct ConsoleState {
+/// One query tool.
+pub(crate) struct QueryTab {
+    id: usize,
+    db: String,
     editor: Entity<EditorState>,
     session: Arc<Mutex<ConsoleSession>>,
-    /// Texts run in this session; memory only.
-    history: History,
-    show_history: bool,
     /// Result sets of the last run.
     results: Vec<Arc<ResultSet>>,
     result_ix: usize,
@@ -100,61 +111,37 @@ pub(crate) struct ConsoleState {
     /// Messages of the last run: statement tags, errors or a plan.
     lines: Vec<SharedString>,
     last_ok: Option<bool>,
-    /// Transaction state of the session and the database it is on.
+    /// Transaction state of the session.
     tx: TxStatus,
-    tx_db: Option<String>,
-    _subs: Vec<Subscription>,
+    _sub: Subscription,
+}
+
+pub(crate) struct ConsoleState {
+    tabs: Vec<QueryTab>,
+    active: usize,
+    next_id: usize,
+    /// Texts run in this session, across tabs; memory only.
+    history: History,
+    show_history: bool,
 }
 
 impl ConsoleState {
-    pub(crate) fn new(lang: Lang, window: &mut Window, cx: &mut Context<MainView>) -> Self {
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("sql")
-                .line_number(true)
-        });
-        let grid = cx.new(|cx| {
-            TableState::new(
-                ResultDelegate {
-                    result: None,
-                    null: lang.s().null,
-                },
-                window,
-                cx,
-            )
-            .cell_selectable(true)
-            .sortable(false)
-            .col_movable(false)
-        });
-        let subs = vec![cx.subscribe_in(
-            &editor,
-            window,
-            |this: &mut MainView, _, ev: &InputEvent, window, cx| {
-                if matches!(
-                    ev,
-                    InputEvent::PressEnter {
-                        secondary: true,
-                        ..
-                    }
-                ) {
-                    this.run_console(window, cx);
-                }
-            },
-        )];
+    pub(crate) fn new() -> Self {
         Self {
-            editor,
-            session: Arc::new(Mutex::new(ConsoleSession::new())),
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
             history: History::new(),
             show_history: false,
-            results: Vec::new(),
-            result_ix: 0,
-            grid,
-            lines: Vec::new(),
-            last_ok: None,
-            tx: TxStatus::Idle,
-            tx_db: None,
-            _subs: subs,
         }
+    }
+
+    fn tab(&self) -> Option<&QueryTab> {
+        self.tabs.get(self.active)
+    }
+
+    fn by_id(&mut self, id: usize) -> Option<&mut QueryTab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
     }
 }
 
@@ -214,30 +201,118 @@ fn error_lines(lang: Lang, e: &Error) -> Vec<SharedString> {
 }
 
 impl MainView {
-    /// Closes the query-tool connection (after connecting elsewhere or
-    /// disconnecting); an open transaction ends without a commit.
+    /// Closes every query tool (after connecting elsewhere or disconnecting);
+    /// open transactions end without a commit.
     pub(crate) fn close_console(&mut self, cx: &mut Context<Self>) {
-        self.console.tx = TxStatus::Idle;
-        self.console.tx_db = None;
-        let session = self.console.session.clone();
-        cx.background_spawn(async move {
-            session.lock().unwrap_or_else(|e| e.into_inner()).close();
-        })
-        .detach();
+        for tab in self.console.tabs.drain(..) {
+            close_session(tab.session, cx);
+        }
+        self.console.active = 0;
+        cx.notify();
+    }
+
+    pub(crate) fn console_is_empty(&self) -> bool {
+        self.console.tabs.is_empty()
+    }
+
+    /// Opens a query tool on `db` with `text`, running it when `run` is set.
+    pub(crate) fn open_query_tab(
+        &mut self,
+        db: String,
+        text: Option<String>,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.console.next_id;
+        self.console.next_id += 1;
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("sql")
+                .line_number(true)
+        });
+        if let Some(text) = text {
+            editor.update(cx, |e, cx| e.set_value(text, window, cx));
+        }
+        let lang = self.lang;
+        let grid = cx.new(|cx| {
+            TableState::new(
+                ResultDelegate {
+                    result: None,
+                    null: lang.s().null,
+                },
+                window,
+                cx,
+            )
+            .cell_selectable(true)
+            .sortable(false)
+            .col_movable(false)
+        });
+        let sub = cx.subscribe_in(&editor, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(
+                ev,
+                InputEvent::PressEnter {
+                    secondary: true,
+                    ..
+                }
+            ) {
+                this.run_console(window, cx);
+            }
+        });
+        editor.update(cx, |e, cx| e.focus(window, cx));
+        self.console.tabs.push(QueryTab {
+            id,
+            db,
+            editor,
+            session: Arc::new(Mutex::new(ConsoleSession::new())),
+            results: Vec::new(),
+            result_ix: 0,
+            grid,
+            lines: Vec::new(),
+            last_ok: None,
+            tx: TxStatus::Idle,
+            _sub: sub,
+        });
+        self.console.active = self.console.tabs.len() - 1;
+        self.tab = 2;
+        if run {
+            self.run_console(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes a query tool; one in a transaction stays until it ends.
+    fn close_query_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.console.tabs.get(ix) else {
+            return;
+        };
+        if tab.tx != TxStatus::Idle {
+            let msg = i18n::fmt(self.s().tab_in_transaction, &[&tab.db]);
+            self.set_status(msg, true, cx);
+            return;
+        }
+        let tab = self.console.tabs.remove(ix);
+        close_session(tab.session, cx);
+        if self.console.active >= self.console.tabs.len() {
+            self.console.active = self.console.tabs.len().saturating_sub(1);
+        }
+        cx.notify();
     }
 
     /// The selection when there is one, else the whole editor text.
-    fn console_text(&self, cx: &App) -> String {
-        let editor = self.console.editor.read(cx);
+    fn console_text(&self, cx: &App) -> Option<String> {
+        let editor = self.console.tab()?.editor.read(cx);
         let all = editor.value();
-        console::run_text(&all, editor.selected_range()).to_string()
+        Some(console::run_text(&all, editor.selected_range()).to_string())
     }
 
     fn run_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
-        let sql = self.console_text(cx);
+        let Some(sql) = self.console_text(cx) else {
+            return;
+        };
         self.console.history.push(&sql);
         let title = self.s().run_sql;
         self.submit_console(title, Job::Run(sql), window, cx);
@@ -247,7 +322,9 @@ impl MainView {
         if self.busy() {
             return;
         }
-        let sql = self.console_text(cx);
+        let Some(sql) = self.console_text(cx) else {
+            return;
+        };
         self.console.history.push(&sql);
         let s = self.s();
         let title = if analyze {
@@ -276,14 +353,15 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(conn), Some(db)) = (&self.conn, self.selected.clone()) else {
+        let (Some(conn), Some(tab)) = (&self.conn, self.console.tab()) else {
             return;
         };
         let params = conn.params.clone();
         let rules = self.profile.sql_rules.clone();
-        let session = self.console.session.clone();
+        let session = tab.session.clone();
+        let db = tab.db.clone();
+        let tab_id = tab.id;
         let title = format!("{title} — {db}");
-        let job_db = db.clone();
         self.start_op(
             title,
             window,
@@ -295,7 +373,7 @@ impl MainView {
                         JobResult::Ran(session.run(&params, &job_db, &sql, &rules, cancel))
                     }
                     Job::Explain { sql, analyze } => JobResult::Plan(
-                        session.explain(&params, &job_db, &sql, analyze, &rules, cancel),
+                        session.explain(&params, &db, &sql, analyze, &rules, cancel),
                     ),
                 };
                 // Unknown (e.g. the connection dropped) reads as no transaction.
@@ -304,42 +382,51 @@ impl MainView {
             },
             move |this, (result, tx), window, cx| {
                 let lang = this.lang;
-                this.console.tx = tx;
-                this.console.tx_db = Some(db);
+                let ran_ok = matches!(result, JobResult::Ran(Ok(_)));
+                // The tab may have been closed while the job ran.
+                let Some(tab) = this.console.by_id(tab_id) else {
+                    return;
+                };
+                tab.tx = tx;
                 let mut results = Vec::new();
                 match result {
                     JobResult::Ran(Ok(out)) => {
-                        this.console.lines = output_lines(lang, &out);
-                        this.console.last_ok = Some(true);
+                        tab.lines = output_lines(lang, &out);
+                        tab.last_ok = Some(true);
                         results = out
                             .statements
                             .into_iter()
                             .filter_map(|s| s.result.map(Arc::new))
                             .collect();
-                        // Statements may have changed tables or databases.
-                        this.refresh_databases(window, cx);
                     }
                     JobResult::Plan(Ok(plan)) => {
-                        this.console.lines = plan.into_iter().map(SharedString::from).collect();
-                        this.console.last_ok = Some(true);
+                        tab.lines = plan.into_iter().map(SharedString::from).collect();
+                        tab.last_ok = Some(true);
                     }
                     JobResult::Ran(Err(e)) | JobResult::Plan(Err(e)) => {
-                        this.console.lines = error_lines(lang, &e);
-                        this.console.last_ok = Some(false);
+                        tab.lines = error_lines(lang, &e);
+                        tab.last_ok = Some(false);
                     }
                 }
                 let last = results.len().saturating_sub(1);
-                this.console.results = results;
-                this.show_result(last, cx);
+                tab.results = results;
+                this.show_result(tab_id, last, cx);
+                if ran_ok {
+                    // Statements may have changed tables or databases.
+                    this.refresh_databases(window, cx);
+                }
             },
         );
     }
 
-    fn show_result(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.console.result_ix = ix;
-        let result = self.console.results.get(ix).cloned();
+    fn show_result(&mut self, tab_id: usize, ix: usize, cx: &mut Context<Self>) {
         let null = self.s().null;
-        self.console.grid.update(cx, |t, cx| {
+        let Some(tab) = self.console.by_id(tab_id) else {
+            return;
+        };
+        tab.result_ix = ix;
+        let result = tab.results.get(ix).cloned();
+        tab.grid.update(cx, |t, cx| {
             let d = t.delegate_mut();
             d.result = result;
             d.null = null;
@@ -351,7 +438,8 @@ impl MainView {
     }
 
     fn current_result(&self) -> Option<Arc<ResultSet>> {
-        self.console.results.get(self.console.result_ix).cloned()
+        let tab = self.console.tab()?;
+        tab.results.get(tab.result_ix).cloned()
     }
 
     fn copy_result_csv(&mut self, cx: &mut Context<Self>) {
@@ -410,9 +498,9 @@ impl MainView {
         let Some(sql) = self.console.history.get(ix).map(str::to_string) else {
             return;
         };
-        self.console
-            .editor
-            .update(cx, |e, cx| e.set_value(sql, window, cx));
+        if let Some(tab) = self.console.tab() {
+            tab.editor.update(cx, |e, cx| e.set_value(sql, window, cx));
+        }
         self.console.show_history = false;
         cx.notify();
     }
@@ -420,12 +508,13 @@ impl MainView {
     fn render_tx_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.s();
         let theme = cx.theme();
-        let db = self.console.tx_db.clone().unwrap_or_default();
-        let (text, color) = match self.console.tx {
+        let tab = self.console.tab()?;
+        let (text, color) = match tab.tx {
             TxStatus::Idle => return None,
-            TxStatus::Open => (i18n::fmt(s.tx_open, &[&db]), theme.warning),
-            TxStatus::Failed => (i18n::fmt(s.tx_failed, &[&db]), theme.danger),
+            TxStatus::Open => (i18n::fmt(s.tx_open, &[&tab.db]), theme.warning),
+            TxStatus::Failed => (i18n::fmt(s.tx_failed, &[&tab.db]), theme.danger),
         };
+        let open = tab.tx == TxStatus::Open;
         let busy = self.busy();
         Some(
             h_flex()
@@ -446,7 +535,7 @@ impl MainView {
                         .child(text)
                         .test_support(),
                 )
-                .when(self.console.tx == TxStatus::Open, |el| {
+                .when(open, |el| {
                     el.child(
                         Button::new("tx-commit")
                             .primary()
@@ -523,8 +612,11 @@ impl MainView {
     fn render_results(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = self.s();
         let theme = cx.theme();
-        let lines = self.console.lines.clone();
-        let color = match self.console.last_ok {
+        let Some(tab) = self.console.tab() else {
+            return div().into_any_element();
+        };
+        let lines = tab.lines.clone();
+        let color = match tab.last_ok {
             Some(false) => theme.danger,
             _ => theme.foreground,
         };
@@ -545,11 +637,13 @@ impl MainView {
             .border_1()
             .border_color(theme.border)
             .child(messages);
-        if self.console.results.is_empty() {
+        if tab.results.is_empty() {
             return messages.flex_1().min_h_0().into_any_element();
         }
-        let count = self.console.results.len();
-        let current = self.console.result_ix;
+        let count = tab.results.len();
+        let current = tab.result_ix;
+        let tab_id = tab.id;
+        let grid = tab.grid.clone();
         let mut bar = h_flex().gap_1();
         if count > 1 {
             for i in 0..count {
@@ -559,9 +653,9 @@ impl MainView {
                         .label(i18n::fmt(s.result_n, &[&(i + 1).to_string()]))
                         .when(i == current, |b| b.outline())
                         .when(i != current, |b| b.ghost())
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| this.show_result(i, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.show_result(tab_id, i, cx)
+                        })),
                 );
             }
         }
@@ -577,6 +671,7 @@ impl MainView {
                 Button::new("result-export")
                     .xsmall()
                     .label(s.export_csv)
+                    .tooltip("F8")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.export_result_csv(window, cx)
                     })),
@@ -590,22 +685,65 @@ impl MainView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(DataTable::new(&self.console.grid).stripe(true).small()),
+                    .child(DataTable::new(&grid).stripe(true).small()),
             )
             .child(messages.h(px(84.)))
             .into_any_element()
     }
 
+    fn render_query_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.s();
+        let tabs = self.console.tabs.iter().enumerate().map(|(i, t)| {
+            let label = format!("{} #{}", t.db, t.id);
+            Tab::new().label(label).suffix(
+                Button::new(SharedString::from(format!("close-query-{}", t.id)))
+                    .xsmall()
+                    .ghost()
+                    .label("✕")
+                    .tooltip(s.close)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.close_query_tab(i, cx)
+                    })),
+            )
+        });
+        let tabs: Vec<Tab> = tabs.collect();
+        h_flex()
+            .gap_1()
+            .items_center()
+            .child(
+                TabBar::new("query-tabs")
+                    .small()
+                    .selected_index(self.console.active)
+                    .children(tabs)
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.console.active = *ix;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("query-new")
+                    .xsmall()
+                    .ghost()
+                    .label("+")
+                    .tooltip(s.new_query_tooltip)
+                    .disabled(self.selected.is_none())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if let Some(db) = this.selected.clone() {
+                            this.open_query_tab(db, None, false, window, cx);
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_console(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let s = self.s();
-        let op_el = self.render_op(cx);
-        let tx_el = self.render_tx_bar(cx);
-        let history_el = self.render_history(cx);
-        if self.selected.is_none() || self.conn.is_none() {
+        if self.conn.is_none() {
             return div()
                 .p_4()
                 .text_color(cx.theme().muted_foreground)
-                .child(s.select_database)
+                .child(s.not_connected)
                 .into_any_element();
         }
         let results_el = self.render_results(cx);
@@ -618,11 +756,8 @@ impl MainView {
             .size_full()
             .p_2()
             .gap_2()
-            .child(
-                div()
-                    .h(px(200.))
-                    .child(Editor::new(&self.console.editor).h_full()),
-            )
+            .child(tab_bar)
+            .child(div().h(px(200.)).child(Editor::new(&editor).h_full()))
             .child(
                 h_flex()
                     .gap_2()
@@ -631,6 +766,7 @@ impl MainView {
                             .primary()
                             .small()
                             .label(s.run_sql)
+                            .tooltip("F5 / Ctrl+Enter")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.run_console(window, cx)
@@ -640,6 +776,7 @@ impl MainView {
                         Button::new("sql-explain")
                             .small()
                             .label(s.explain)
+                            .tooltip("F7")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.explain_console(false, window, cx)
@@ -649,6 +786,7 @@ impl MainView {
                         Button::new("sql-explain-analyze")
                             .small()
                             .label(s.explain_analyze)
+                            .tooltip("Shift+F7")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.explain_console(true, window, cx)
@@ -672,4 +810,12 @@ impl MainView {
             .child(results_el)
             .into_any_element()
     }
+}
+
+/// Closes a session off the UI thread (it may wait on the network).
+fn close_session(session: Arc<Mutex<ConsoleSession>>, cx: &mut Context<MainView>) {
+    cx.background_spawn(async move {
+        session.lock().unwrap_or_else(|e| e.into_inner()).close();
+    })
+    .detach();
 }

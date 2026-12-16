@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
@@ -25,6 +25,7 @@ mod backup_form;
 mod console;
 mod explorer;
 mod forms;
+mod nav;
 mod ops;
 mod server;
 mod servers;
@@ -53,10 +54,11 @@ pub fn run(profile: Profile, smoke: bool) {
         .write();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(nav::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             console::bind_keys(cx);
+            nav::bind_keys(cx);
             let icon = profile
                 .icon_png
                 .as_ref()
@@ -151,6 +153,7 @@ pub struct MainView {
     pub(crate) tables: tables::TablesState,
     pub(crate) console: console::ConsoleState,
     pub(crate) explorer: explorer::ExplorerState,
+    pub(crate) nav: nav::NavState,
     pub(crate) server: server::ServerState,
     servers: servers::ServersUi,
     pub(crate) backup_dir_override: Option<PathBuf>,
@@ -222,6 +225,7 @@ impl MainView {
         ));
 
         let servers = servers::ServersUi::new(&config, ssl_mode, window, cx, &mut subs);
+        let nav = nav::NavState::new(window, cx, &mut subs, lang.s().filter_tree);
         let mut this = Self {
             profile,
             lang,
@@ -246,8 +250,9 @@ impl MainView {
             outcome: None,
             form: None,
             tables: tables::TablesState::new(lang, window, cx),
-            console: console::ConsoleState::new(lang, window, cx),
+            console: console::ConsoleState::new(),
             explorer: explorer::ExplorerState::new(window, cx),
+            nav,
             server: server::ServerState::new(),
             servers,
             backup_dir_override: None,
@@ -477,12 +482,15 @@ impl MainView {
                         );
                         this.close_console(cx);
                         this.reset_server(cx);
+                        this.reset_tables();
+                        this.reset_nav();
                         this.conn = Some(Connected {
                             params,
                             server_major: major,
                             server_version: version,
                         });
-                        this.set_databases(dbs);
+                        this.set_databases(dbs, cx);
+                        this.load_server(cx);
                         this.ensure_server_polling(cx);
                         this.set_status(text, false, cx);
                     }
@@ -510,23 +518,25 @@ impl MainView {
 
     fn disconnect(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.reset_tables();
-        self.reset_explorer();
         self.close_console(cx);
         self.reset_server(cx);
+        self.reset_nav();
         self.conn = None;
         self.databases.clear();
         self.selected = None;
         self.status = None;
+        self.rebuild_nav(cx);
         cx.notify();
     }
 
-    fn set_databases(&mut self, dbs: Vec<DatabaseInfo>) {
+    fn set_databases(&mut self, dbs: Vec<DatabaseInfo>, cx: &mut Context<Self>) {
         if let Some(sel) = &self.selected
             && !dbs.iter().any(|d| &d.name == sel)
         {
             self.selected = None;
         }
         self.databases = dbs;
+        self.rebuild_nav(cx);
     }
 
     /// Reloads the database list in the background.
@@ -545,8 +555,7 @@ impl MainView {
             this.update(cx, |this, cx| match result {
                 Ok(dbs) => {
                     log::info(SOURCE, "DB_LIST").ctx("count", dbs.len()).write();
-                    this.set_databases(dbs);
-                    cx.notify();
+                    this.set_databases(dbs, cx);
                 }
                 Err(e) => {
                     log::warn(SOURCE, "DB_LIST").err(&e).write();
@@ -649,113 +658,8 @@ impl MainView {
             .child(tools)
     }
 
-    fn render_db_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.busy();
-        let s = self.s();
-        let theme = cx.theme();
-        let mut list = v_flex()
-            .id("db-list")
-            .role(Role::List)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_0p5();
-        if self.conn.is_some() && self.databases.is_empty() {
-            list = list.child(
-                div()
-                    .p_2()
-                    .text_color(theme.muted_foreground)
-                    .child(s.no_databases),
-            );
-        }
-        for db in &self.databases {
-            let selected = self.selected.as_deref() == Some(db.name.as_str());
-            let name = db.name.clone();
-            let size = db
-                .size_bytes
-                .map(dblist::format_size)
-                .unwrap_or_else(|| "—".into());
-            list = list.child(
-                h_flex()
-                    .id(SharedString::from(format!("db:{}", db.name)))
-                    .role(Role::ListItem)
-                    .flex_shrink_0()
-                    .aria_label(db.name.clone())
-                    .aria_selected(selected)
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(selected, |el| el.bg(theme.list_active))
-                    .hover(|st| st.bg(theme.muted))
-                    .child(div().flex_1().truncate().child(db.name.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(size),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.selected = Some(name.clone());
-                        this.outcome = None;
-                        this.ensure_tables_loaded(cx);
-                        this.ensure_explorer_loaded(cx);
-                        cx.notify();
-                    }))
-                    .test_support(),
-            );
-        }
-        v_flex()
-            .w(px(260.))
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .p_2()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(s.databases))
-                    .child(
-                        Button::new("refresh")
-                            .small()
-                            .ghost()
-                            .label(s.refresh)
-                            .disabled(self.conn.is_none())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.refresh_databases(window, cx)
-                            })),
-                    ),
-            )
-            .child(list)
-            .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        Button::new("new-db")
-                            .small()
-                            .label(s.new_database)
-                            .disabled(self.conn.is_none() || busy)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_create_form(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("restore")
-                            .small()
-                            .label(s.restore)
-                            .disabled(self.conn.is_none() || busy)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.pick_restore_file(window, cx)
-                            })),
-                    ),
-            )
-    }
-
     fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let form_el = self.render_form(cx);
+        let form_el = self.render_form(false, cx);
         let op_el = self.render_op(cx);
         let outcome_el = self.render_outcome(cx);
         let details = self.render_details(cx);
@@ -971,7 +875,8 @@ impl SelectedWhen for Button {
 }
 
 impl Render for MainView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.open_pending_table(window, cx);
         let s = self.s();
         let tabs = [
             s.overview,
@@ -987,37 +892,56 @@ impl Render for MainView {
             server::TAB => self.render_server(cx),
             _ => self.render_overview(cx),
         };
+        let nav = self.render_nav(window, cx);
         let theme = cx.theme();
+        let right = v_flex()
+            .size_full()
+            .min_w_0()
+            .child(
+                TabBar::new("tabs")
+                    .selected_index(self.tab)
+                    .children(tabs.into_iter().map(|t| Tab::new().label(t)))
+                    .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                        this.tab = *ix;
+                        this.ensure_tables_loaded(cx);
+                        this.ensure_server_polling(cx);
+                        // The SQL tab opens on a query tool for the selection.
+                        if this.tab == 2
+                            && this.console_is_empty()
+                            && let Some(db) = this.selected.clone()
+                        {
+                            this.open_query_tab(db, None, false, window, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1().min_h_0().child(content));
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .on_action(cx.listener(|this, _: &nav::SearchObjects, window, cx| {
+                if this.conn.is_some() {
+                    this.open_search(None, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &nav::NewQuery, window, cx| {
+                if let Some(db) = this.selected.clone() {
+                    this.open_query_tab(db, None, false, window, cx);
+                }
+            }))
             .child(self.render_connection_bar(cx))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .child(self.render_db_list(cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .child(
-                                TabBar::new("tabs")
-                                    .selected_index(self.tab)
-                                    .children(tabs.into_iter().map(|t| Tab::new().label(t)))
-                                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                        this.tab = *ix;
-                                        this.ensure_tables_loaded(cx);
-                                        this.ensure_explorer_loaded(cx);
-                                        this.ensure_server_polling(cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(div().flex_1().min_h_0().child(content)),
-                    ),
+                div().flex_1().min_h_0().child(
+                    h_resizable("main-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(300.))
+                                .size_range(px(200.)..px(640.))
+                                .child(nav),
+                        )
+                        .child(resizable_panel().child(right)),
+                ),
             )
             .child(self.render_status_bar(cx))
     }

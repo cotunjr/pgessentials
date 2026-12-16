@@ -175,19 +175,94 @@ strings! {
     detail_hint: "Click a cell to see its full value.", "Tam değeri görmek için bir hücreye tıklayın.";
     read_only: "read-only", "salt okunur";
     sql_tab: "SQL", "SQL";
-    objects_tab: "Objects", "Nesneler";
+    objects_tab: "Object", "Nesne";
     kind_tables: "Tables", "Tablolar";
     kind_views: "Views", "Görünümler";
     kind_matviews: "Materialized views", "Somut görünümler";
     kind_functions: "Functions", "Fonksiyonlar";
     kind_sequences: "Sequences", "Sequence'lar";
     kind_indexes: "Indexes", "Indexler";
-    select_object: "Select an object.", "Bir nesne seçin.";
+    select_object: "Select an object in the tree on the left.", "Soldaki ağaçtan bir nesne seçin.";
+    kind_types: "Types", "Tipler";
+    kind_triggers: "Triggers", "Trigger'lar";
+    kind_partitions: "Partitions", "Bölümler";
+    kind_schemas: "Schemas", "Şemalar";
+    kind_extensions: "Extensions", "Eklentiler";
+    kind_roles: "Login/Group roles", "Giriş/Grup rolleri";
+    kind_tablespaces: "Tablespaces", "Tablespace'ler";
+    one_table: "Table", "Tablo";
+    one_view: "View", "Görünüm";
+    one_matview: "Materialized view", "Somut görünüm";
+    one_function: "Function", "Fonksiyon";
+    one_sequence: "Sequence", "Sequence";
+    one_type: "Type", "Tip";
+    one_index: "Index", "Index";
+    one_constraint: "Constraint", "Kısıt";
+    one_trigger: "Trigger", "Trigger";
+    one_schema: "Schema", "Şema";
+    one_extension: "Extension", "Eklenti";
+    one_role: "Role", "Rol";
+    one_tablespace: "Tablespace", "Tablespace";
+    one_column: "Column", "Sütun";
+    browser: "Browser", "Gezgin";
+    filter_tree: "Filter loaded objects…", "Yüklü nesnelerde süz…";
+    load_failed: "Could not load", "Yüklenemedi";
+    search: "Search", "Ara";
+    search_tooltip: "Search objects (Alt+Shift+S)", "Nesne ara (Alt+Shift+S)";
+    search_objects: "Search objects…", "Nesne ara…";
+    search_placeholder: "Name contains…", "Ad şunu içersin…";
+    search_in: "In database {0}", "{0} veritabanında";
+    search_none: "Nothing found.", "Bir şey bulunamadı.";
+    search_too_short: "Type at least {0} characters.", "En az {0} karakter yazın.";
+    close: "Close", "Kapat";
+    query_tool: "Query tool", "Sorgu aracı";
+    new_query_tooltip: "New query tool (Alt+Shift+Q)", "Yeni sorgu aracı (Alt+Shift+Q)";
+    no_query_tabs: "No query tool open. Use + or a database's context menu.",
+        "Açık sorgu aracı yok. + düğmesini ya da veritabanının sağ tık menüsünü kullanın.";
+    tab_in_transaction: "{0} has an open transaction; commit or roll it back before closing.",
+        "{0} üzerinde açık transaction var; kapatmadan önce kaydedin ya da geri alın.";
+    view_data: "View data", "Veriyi göster";
+    count_rows: "Count rows", "Satırları say";
+    counting_rows: "Counting the rows of {0}…", "{0} satırları sayılıyor…";
+    row_count: "{0}: {1} rows", "{0}: {1} satır";
+    rows_exact: "Exact row count: {0}", "Kesin satır sayısı: {0}";
+    scripts: "Scripts", "Betikler";
+    create_script: "CREATE script", "CREATE betiği";
+    open_in_query_tool: "Open in query tool", "Sorgu aracında aç";
+    copy: "Copy", "Kopyala";
+    copy_name: "Copy name", "Adı kopyala";
+    copy_qualified_name: "Copy qualified name", "Tam adı kopyala";
+    copy_url: "Copy connection URL", "Bağlantı URL'sini kopyala";
+    copied_text: "Copied: {0}", "Kopyalandı: {0}";
+    backup_table: "Back up table", "Tabloyu yedekle";
+    refresh_matview: "Refresh materialized view", "Somut görünümü yenile";
+    confirm_refresh_matview: "Refresh materialized view {0}? It locks the view while it runs.",
+        "{0} somut görünümü yenilensin mi? Çalışırken görünüm kilitlenir.";
+    matview_refreshed: "{0} refreshed.", "{0} yenilendi.";
+    truncate: "Truncate…", "Boşalt (TRUNCATE)…";
+    truncate_title: "Truncate {0}", "{0} boşaltılacak";
+    truncate_button: "Truncate", "Boşalt";
+    drop_object_title: "Drop {0}", "{0} silinecek";
+    object_dropped: "{0} dropped.", "{0} silindi.";
+    object_truncated: "{0} truncated.", "{0} boşaltıldı.";
+    cascade: "CASCADE: also drop or empty the objects that depend on it",
+        "CASCADE: ona bağlı nesneler de silinsin/boşaltılsın";
+    cascade_warning: "Dependent objects will be affected too; see the Dependents panel.",
+        "Bağlı nesneler de etkilenir; Bağımlılar panelinden bakın.";
+    restart_identity: "Restart identity sequences", "Kimlik (identity) sayaçlarını sıfırla";
+    backup_table_first: "Back up the table first", "Önce tabloyu yedekle";
+    phase_truncating: "TRUNCATE is running…", "TRUNCATE çalışıyor…";
+    phase_refreshing: "REFRESH MATERIALIZED VIEW is running…", "REFRESH MATERIALIZED VIEW çalışıyor…";
+    properties: "Properties", "Özellikler";
+    statistics: "Statistics", "İstatistikler";
+    dependencies: "Dependencies", "Bağımlılıklar";
+    dependents: "Dependents", "Bağımlılar";
+    nothing_to_show: "Nothing to show.", "Gösterilecek bir şey yok.";
+    kind: "Type", "Tür";
+    name: "Name", "Ad";
+    restriction: "Restriction", "Kısıtlama";
     columns: "Columns", "Sütunlar";
     constraints: "Constraints", "Kısıtlar";
-    size_table: "Table", "Tablo";
-    size_indexes: "Indexes", "Indexler";
-    size_total: "Total", "Toplam";
     server_tab: "Server", "Sunucu";
     application: "Application", "Uygulama";
     client: "Client", "İstemci";
@@ -365,6 +440,17 @@ pub fn error_text(lang: Lang, e: &Error) -> String {
         }
         Error::SqlRejected(r) => rejection_text(lang, r),
         Error::Busy => pick("Another operation is running.", "Başka bir işlem sürüyor."),
+        Error::ObjectNotFound(n) => {
+            if tr {
+                format!("{n} artık yok ya da adı değişmiş. Ağacı yenileyin.")
+            } else {
+                format!("{n} no longer exists or was renamed. Refresh the tree.")
+            }
+        }
+        Error::Unsupported => pick(
+            "This is not supported for this object.",
+            "Bu nesne için desteklenmiyor.",
+        ),
         Error::Io { context, source } => format!("{context}: {source}"),
     }
 }

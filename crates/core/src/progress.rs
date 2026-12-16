@@ -14,6 +14,9 @@ pub enum Phase {
     Validating,
     Swapping,
     Dropping,
+    Truncating,
+    /// `REFRESH MATERIALIZED VIEW`.
+    Refreshing,
     /// Maintenance; `done`/`total` are bytes of the relation being processed.
     Vacuuming,
     Analyzing,

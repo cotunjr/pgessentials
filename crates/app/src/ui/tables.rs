@@ -90,6 +90,8 @@ pub(crate) struct TablesState {
     filter: Option<Filter>,
     grid: Entity<TableState<PageDelegate>>,
     detail: Option<String>,
+    /// Opened once the browsing session is ready (View data from the tree).
+    pending: Option<TableInfo>,
     _subs: Vec<Subscription>,
 }
 
@@ -147,6 +149,7 @@ impl TablesState {
             filter: None,
             grid,
             detail: None,
+            pending: None,
             _subs: subs,
         }
     }
@@ -210,6 +213,38 @@ impl MainView {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows the rows of `table` (in the selected database) on the Tables tab.
+    pub(crate) fn open_table_data(
+        &mut self,
+        table: TableInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab = 1;
+        self.tables.pending = Some(table);
+        self.ensure_tables_loaded(cx);
+        self.open_pending_table(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the table View data asked for, once the session is ready.
+    pub(crate) fn open_pending_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tables.browser.is_none() || self.tables.db != self.selected {
+            return;
+        }
+        if let Some(t) = self.tables.pending.take() {
+            // The list has the estimate and size; the tree did not.
+            let t = self
+                .tables
+                .list
+                .iter()
+                .find(|l| l.oid == t.oid)
+                .cloned()
+                .unwrap_or(t);
+            self.open_table(t, window, cx);
+        }
     }
 
     /// Forgets the browsing session (after the database list changed).

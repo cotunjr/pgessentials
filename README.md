@@ -9,8 +9,10 @@ The PostgreSQL essentials, without pgAdmin: one small executable for Windows, ma
 - Back up to a portable single-entry `.zip` containing plain `pg_dump` SQL; optionally schema only, data only or chosen tables
 - Restore safely from `.zip`, `.sql` or custom-format dumps: always into a temporary database first, then swapped in. The live database is never overwritten; the previous one is kept as `<name>_old_<time>`.
 - Browse tables read-only, paged on the primary key, fast on million-row tables
-- SQL query tool: statements run in autocommit like pgAdmin's query tool; `BEGIN` … `COMMIT` works across runs, with an open-transaction badge and Commit/Rollback buttons. F5 or Ctrl/Cmd+Enter runs the selection (or everything), with syntax highlighting, results in a grid (copy or export as CSV), in-memory history and EXPLAIN / EXPLAIN ANALYZE (rolled back)
-- Object explorer: schemas, tables, views, functions, sequences and indexes with their DDL; columns, constraints, indexes and sizes of a table
+- SQL query tool in tabs, one per database: statements run in autocommit like pgAdmin's query tool; `BEGIN` … `COMMIT` works across runs, with an open-transaction badge and Commit/Rollback buttons. F5 or Ctrl/Cmd+Enter runs the selection (or everything), F7 / Shift+F7 explains, F8 saves the result as CSV; syntax highlighting, results in a grid, in-memory history
+- pgAdmin-style browser tree with icons: server → databases → schemas → tables, views, materialized views, functions, sequences and types → columns, constraints, indexes, triggers and partitions; extensions, login/group roles and tablespaces. Children load on expand; filter the loaded tree or search a whole database (Alt+Shift+S)
+- Right-click menus on every node: view data, count rows, query tool, CREATE/SELECT/INSERT/UPDATE/DELETE scripts, maintenance, back up a table, refresh a materialized view, copy names or the connection URL (never the password), truncate and drop (typed-name confirmation, table backup first by default)
+- Object panel: Properties, SQL (DDL built from the catalog), Statistics, Dependencies and Dependents
 - Server dashboard: live sessions with running time, waits, blocking sessions and locks; cancel a query or terminate a session
 - Maintenance: VACUUM (ANALYZE), ANALYZE and REINDEX for a database or a table, with progress and cancel
 - Saved servers and SSL modes (disable, prefer, require, verify-full)

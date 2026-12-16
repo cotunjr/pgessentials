@@ -1,18 +1,14 @@
-//! Object explorer: schemas and their objects, object DDL and table details.
-//! Read-only; catalog queries run on a read-only connection.
-
-use std::process::Command;
+//! Object explorer: schemas and their objects, server-wide objects, object
+//! DDL built from the catalog, properties, statistics, dependencies and
+//! search. Read-only; catalog queries run on a read-only connection.
 
 use postgres::Client;
 
-use crate::cancel::Cancel;
 use crate::conn::ConnParams;
-use crate::discovery::ClientTools;
-use crate::error::{Error, Result};
-use crate::ident::{self, quote_ident};
-use crate::process;
+use crate::error::Result;
+use crate::ident::quote_ident;
 
-/// Kinds shown in the explorer, in display order.
+/// Every kind of object the explorer shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectKind {
     Table,
@@ -20,21 +16,31 @@ pub enum ObjectKind {
     MaterializedView,
     Function,
     Sequence,
+    Type,
+    /// Children of a table.
     Index,
+    Constraint,
+    Trigger,
+    Schema,
+    Extension,
+    /// Server-wide.
+    Role,
+    Tablespace,
 }
 
 impl ObjectKind {
-    pub const ALL: [ObjectKind; 6] = [
+    /// Kinds listed under a schema, in display order.
+    pub const SCHEMA_KINDS: [ObjectKind; 6] = [
         ObjectKind::Table,
         ObjectKind::View,
         ObjectKind::MaterializedView,
         ObjectKind::Function,
         ObjectKind::Sequence,
-        ObjectKind::Index,
+        ObjectKind::Type,
     ];
 
-    /// From the code the object query returns (`pg_class.relkind`, or `F`
-    /// for routines).
+    /// From the code the object query returns (`pg_class.relkind`, `F` for
+    /// routines, `T` for types).
     pub fn from_code(code: &str) -> Option<Self> {
         Some(match code {
             "r" | "p" | "f" => ObjectKind::Table,
@@ -43,29 +49,81 @@ impl ObjectKind {
             "S" => ObjectKind::Sequence,
             "i" | "I" => ObjectKind::Index,
             "F" => ObjectKind::Function,
+            "T" => ObjectKind::Type,
             _ => return None,
         })
     }
 
-    /// Whether the DDL comes from `pg_dump` (tables, sequences) rather than a
-    /// `pg_get_*def` function.
-    pub fn ddl_from_dump(self) -> bool {
-        matches!(self, ObjectKind::Table | ObjectKind::Sequence)
+    /// Relations with columns, whose children are loaded on expand.
+    pub fn has_columns(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView
+        )
+    }
+
+    /// The catalog that holds objects of this kind, as `pg_depend.classid`
+    /// names it.
+    fn catalog(self) -> &'static str {
+        match self {
+            ObjectKind::Table
+            | ObjectKind::View
+            | ObjectKind::MaterializedView
+            | ObjectKind::Sequence
+            | ObjectKind::Index => "pg_class",
+            ObjectKind::Function => "pg_proc",
+            ObjectKind::Type => "pg_type",
+            ObjectKind::Constraint => "pg_constraint",
+            ObjectKind::Trigger => "pg_trigger",
+            ObjectKind::Schema => "pg_namespace",
+            ObjectKind::Extension => "pg_extension",
+            ObjectKind::Role => "pg_authid",
+            ObjectKind::Tablespace => "pg_tablespace",
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DbObject {
     pub oid: u32,
+    /// Empty for server-wide objects; the table's schema for table children;
+    /// the schema itself for schemas.
     pub schema: String,
     /// Routines include their argument types: `f(integer, text)`.
     pub name: String,
     pub kind: ObjectKind,
 }
 
+impl DbObject {
+    /// The name a user types to confirm a drop: routines without arguments.
+    pub fn confirm_name(&self) -> &str {
+        match self.kind {
+            ObjectKind::Function => self.name.split('(').next().unwrap_or(&self.name),
+            _ => &self.name,
+        }
+    }
+
+    /// `"schema"."name"` for schema objects, `"name"` otherwise. Routines are
+    /// not quoted as a whole: their names carry argument lists.
+    pub fn qualified_name(&self) -> String {
+        match self.kind {
+            ObjectKind::Function => format!("{}.{}", quote_ident(&self.schema), self.name),
+            ObjectKind::Schema
+            | ObjectKind::Extension
+            | ObjectKind::Role
+            | ObjectKind::Tablespace
+            | ObjectKind::Index
+            | ObjectKind::Constraint
+            | ObjectKind::Trigger => quote_ident(&self.name),
+            _ => format!("{}.{}", quote_ident(&self.schema), quote_ident(&self.name)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaObjects {
     pub schema: String,
+    pub oid: u32,
     /// Sorted by kind, then name.
     pub objects: Vec<DbObject>,
 }
@@ -82,8 +140,9 @@ pub fn group_by_schema(schemas: Vec<String>, mut objects: Vec<DbObject>) -> Vec<
     objects.sort_by(|a, b| (&a.schema, a.kind, &a.name).cmp(&(&b.schema, b.kind, &b.name)));
     let mut out: Vec<SchemaObjects> = schemas
         .into_iter()
-        .map(|schema| SchemaObjects {
+        .map(|(schema, oid)| SchemaObjects {
             schema,
+            oid,
             objects: Vec::new(),
         })
         .collect();
@@ -92,6 +151,7 @@ pub fn group_by_schema(schemas: Vec<String>, mut objects: Vec<DbObject>) -> Vec<
             Some(s) => s.objects.push(o),
             None => out.push(SchemaObjects {
                 schema: o.schema.clone(),
+                oid: 0,
                 objects: vec![o],
             }),
         }
@@ -111,35 +171,45 @@ pub fn connect(params: &ConnParams, database: &str) -> Result<Client> {
 const USER_SCHEMA: &str = "n.nspname NOT IN ('pg_catalog', 'information_schema')
     AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'";
 
-/// Schemas and their tables, views, functions, sequences and indexes,
-/// without system schemas and objects that belong to extensions.
+/// Excludes objects that belong to an extension; `{cat}` and `{oid}` name
+/// the catalog and the object's oid column.
+fn not_extension_member(cat: &str, oid: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM pg_depend d
+                      WHERE d.classid = '{cat}'::regclass
+                        AND d.objid = {oid} AND d.deptype = 'e')"
+    )
+}
+
+/// Standalone composite types, enums and domains.
+const USER_TYPE: &str = "(t.typtype IN ('e', 'd')
+    OR (t.typtype = 'c' AND EXISTS (SELECT 1 FROM pg_class r
+                                     WHERE r.oid = t.typrelid AND r.relkind = 'c')))";
+
+/// Schemas and their tables, views, functions, sequences and types,
+/// without system schemas, partitions and objects that belong to extensions.
 pub fn objects(client: &mut Client) -> Result<Vec<SchemaObjects>> {
-    let schemas: Vec<String> = client
+    let schemas: Vec<(String, u32)> = client
         .query(
             &format!(
-                "SELECT n.nspname::text FROM pg_namespace n
-                  WHERE {USER_SCHEMA}
-                    AND NOT EXISTS (SELECT 1 FROM pg_depend d
-                                     WHERE d.classid = 'pg_namespace'::regclass
-                                       AND d.objid = n.oid AND d.deptype = 'e')
-                  ORDER BY 1"
+                "SELECT n.nspname::text, n.oid FROM pg_namespace n
+                  WHERE {USER_SCHEMA} AND {}
+                  ORDER BY 1",
+                not_extension_member("pg_namespace", "n.oid")
             ),
             &[],
         )?
         .iter()
-        .map(|r| r.get(0))
+        .map(|r| (r.get(0), r.get(1)))
         .collect();
     let rows = client.query(
         &format!(
             "SELECT n.nspname::text, c.relname::text, c.relkind::text, c.oid
                FROM pg_class c
                JOIN pg_namespace n ON n.oid = c.relnamespace
-              WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S', 'i', 'I')
+              WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')
                 AND NOT c.relispartition
-                AND {USER_SCHEMA}
-                AND NOT EXISTS (SELECT 1 FROM pg_depend d
-                                 WHERE d.classid = 'pg_class'::regclass
-                                   AND d.objid = c.oid AND d.deptype = 'e')
+                AND {USER_SCHEMA} AND {}
              UNION ALL
              SELECT n.nspname::text,
                     p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
@@ -147,10 +217,15 @@ pub fn objects(client: &mut Client) -> Result<Vec<SchemaObjects>> {
                FROM pg_proc p
                JOIN pg_namespace n ON n.oid = p.pronamespace
               WHERE p.prokind IN ('f', 'p')
-                AND {USER_SCHEMA}
-                AND NOT EXISTS (SELECT 1 FROM pg_depend d
-                                 WHERE d.classid = 'pg_proc'::regclass
-                                   AND d.objid = p.oid AND d.deptype = 'e')"
+                AND {USER_SCHEMA} AND {}
+             UNION ALL
+             SELECT n.nspname::text, t.typname::text, 'T', t.oid
+               FROM pg_type t
+               JOIN pg_namespace n ON n.oid = t.typnamespace
+              WHERE {USER_TYPE} AND {USER_SCHEMA} AND {}",
+            not_extension_member("pg_class", "c.oid"),
+            not_extension_member("pg_proc", "p.oid"),
+            not_extension_member("pg_type", "t.oid"),
         ),
         &[],
     )?;
@@ -183,103 +258,10 @@ pub fn view_ddl(schema: &str, name: &str, materialized: bool, definition: &str) 
     )
 }
 
-/// DDL of a view, materialized view, routine or index from the catalog;
-/// `None` for tables and sequences, whose DDL comes from [`dump_ddl`].
-pub fn catalog_ddl(client: &mut Client, object: &DbObject) -> Result<Option<String>> {
-    Ok(Some(match object.kind {
-        ObjectKind::View | ObjectKind::MaterializedView => {
-            let def: String = client
-                .query_one("SELECT pg_get_viewdef($1::oid, true)", &[&object.oid])?
-                .get(0);
-            let name: String = client
-                .query_one(
-                    "SELECT relname::text FROM pg_class WHERE oid = $1",
-                    &[&object.oid],
-                )?
-                .get(0);
-            view_ddl(
-                &object.schema,
-                &name,
-                object.kind == ObjectKind::MaterializedView,
-                &def,
-            )
-        }
-        ObjectKind::Function => {
-            let def: String = client
-                .query_one("SELECT pg_get_functiondef($1::oid)", &[&object.oid])?
-                .get(0);
-            format!("{};\n", def.trim_end())
-        }
-        ObjectKind::Index => {
-            let def: String = client
-                .query_one("SELECT pg_get_indexdef($1::oid)", &[&object.oid])?
-                .get(0);
-            format!("{def};\n")
-        }
-        ObjectKind::Table | ObjectKind::Sequence => return Ok(None),
-    }))
-}
-
 /// The `pg_dump -t` pattern that matches exactly one relation: quoted
 /// names match literally (wildcards and regex characters included).
 pub fn exact_table_pattern(schema: &str, name: &str) -> String {
     format!("{}.{}", quote_ident(schema), quote_ident(name))
-}
-
-/// Drops session settings, comments and psql meta lines from `pg_dump`
-/// output and collapses blank-line runs, leaving the DDL.
-pub fn clean_dump(dump: &str) -> String {
-    let mut out = String::with_capacity(dump.len());
-    let mut blank = true;
-    for line in dump.lines() {
-        let noise = line.starts_with("--")
-            || line.starts_with("SET ")
-            || line.starts_with("SELECT pg_catalog.set_config(")
-            || line.starts_with('\\');
-        if noise {
-            continue;
-        }
-        if line.trim().is_empty() {
-            if !blank {
-                out.push('\n');
-            }
-            blank = true;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-        blank = false;
-    }
-    out.trim_end().to_string() + "\n"
-}
-
-/// Schema-only `pg_dump -t` of one table or sequence, cleaned.
-pub fn dump_ddl(
-    params: &ConnParams,
-    tools: &ClientTools,
-    database: &str,
-    schema: &str,
-    name: &str,
-    cancel: &Cancel,
-) -> Result<String> {
-    let dir = std::env::temp_dir().join("pgessentials");
-    std::fs::create_dir_all(&dir).map_err(|e| Error::io(dir.display().to_string(), e))?;
-    let file = dir.join(format!("ddl_{}.sql", crate::log::new_operation_id()));
-    let mut cmd = Command::new(tools.pg_dump());
-    params.apply_to_tool(&mut cmd);
-    // A table locked by someone else would otherwise block the pane indefinitely.
-    cmd.arg("--schema-only")
-        .arg("--lock-wait-timeout=10s")
-        .arg(format!("--table={}", exact_table_pattern(schema, name)))
-        .arg("-f")
-        .arg(&file)
-        .arg("-d")
-        .arg(ident::dbname_conninfo(database));
-    let result = process::run_tool(cmd, "pg_dump", cancel, || {}).and_then(|_| {
-        std::fs::read_to_string(&file).map_err(|e| Error::io(file.display().to_string(), e))
-    });
-    let _ = std::fs::remove_file(&file);
-    Ok(clean_dump(&result?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,22 +269,40 @@ pub struct ColumnDetail {
     pub name: String,
     pub type_name: String,
     pub not_null: bool,
+    /// The default, or the expression of a generated column.
     pub default: Option<String>,
+    /// `ALWAYS` or `BY DEFAULT` for identity columns.
+    pub identity: Option<&'static str>,
+    pub generated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConstraintDetail {
+    pub oid: u32,
     pub name: String,
     /// `PRIMARY KEY`, `FOREIGN KEY`, `UNIQUE`, `CHECK`, `EXCLUDE`, `NOT NULL`.
     pub kind: String,
     pub definition: String,
+    /// Defined on this table, not inherited from a parent.
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexDetail {
+    pub oid: u32,
     pub name: String,
     pub definition: String,
     pub bytes: i64,
+    /// Backs a primary key, unique or exclusion constraint.
+    pub constraint: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerDetail {
+    pub oid: u32,
+    pub name: String,
+    pub definition: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +310,15 @@ pub struct TableDetails {
     pub columns: Vec<ColumnDetail>,
     pub constraints: Vec<ConstraintDetail>,
     pub indexes: Vec<IndexDetail>,
+    pub triggers: Vec<TriggerDetail>,
+    /// Partitions of a partitioned table.
+    pub partitions: Vec<DbObject>,
+    /// Primary key columns in key order; empty without one.
+    pub primary_key: Vec<String>,
+    /// `RANGE (x)` for a partitioned table.
+    pub partition_key: Option<String>,
+    /// Parent (quoted) and bound (`FOR VALUES …`) of a partition.
+    pub partition_of: Option<(String, String)>,
     /// Planner estimate; -1 when never analyzed.
     pub est_rows: i64,
     /// Heap with TOAST and free-space/visibility maps.
@@ -331,11 +340,13 @@ pub fn constraint_kind(code: &str) -> &'static str {
     }
 }
 
+/// Columns, constraints, indexes, triggers, partitions and sizes of a table,
+/// view or materialized view.
 pub fn table_details(client: &mut Client, oid: u32) -> Result<TableDetails> {
     let columns = client
         .query(
             "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
-                    pg_get_expr(d.adbin, d.adrelid)
+                    pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text
                FROM pg_attribute a
                LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
               WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
@@ -348,11 +359,17 @@ pub fn table_details(client: &mut Client, oid: u32) -> Result<TableDetails> {
             type_name: r.get(1),
             not_null: r.get(2),
             default: r.get(3),
+            identity: match r.get::<_, &str>(4) {
+                "a" => Some("ALWAYS"),
+                "d" => Some("BY DEFAULT"),
+                _ => None,
+            },
+            generated: !r.get::<_, &str>(5).is_empty(),
         })
         .collect();
     let constraints = client
         .query(
-            "SELECT conname::text, contype::text, pg_get_constraintdef(oid, true)
+            "SELECT oid, conname::text, contype::text, pg_get_constraintdef(oid, true), conislocal
                FROM pg_constraint
               WHERE conrelid = $1 AND contype <> 'n'
               ORDER BY contype, conname",
@@ -360,41 +377,106 @@ pub fn table_details(client: &mut Client, oid: u32) -> Result<TableDetails> {
         )?
         .iter()
         .map(|r| ConstraintDetail {
-            name: r.get(0),
-            kind: constraint_kind(r.get(1)).to_string(),
-            definition: r.get(2),
+            oid: r.get(0),
+            name: r.get(1),
+            kind: constraint_kind(r.get(2)).to_string(),
+            definition: r.get(3),
+            local: r.get(4),
         })
         .collect();
     let indexes = client
         .query(
-            "SELECT c.relname::text, pg_get_indexdef(i.indexrelid), pg_relation_size(i.indexrelid)
+            "SELECT i.indexrelid, c.relname::text, pg_get_indexdef(i.indexrelid),
+                    pg_relation_size(i.indexrelid),
+                    EXISTS (SELECT 1 FROM pg_constraint k
+                             WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid
+                               AND k.contype IN ('p', 'u', 'x'))
                FROM pg_index i
                JOIN pg_class c ON c.oid = i.indexrelid
               WHERE i.indrelid = $1
-              ORDER BY 1",
+              ORDER BY 2",
             &[&oid],
         )?
         .iter()
         .map(|r| IndexDetail {
-            name: r.get(0),
-            definition: r.get(1),
-            bytes: r.get(2),
+            oid: r.get(0),
+            name: r.get(1),
+            definition: r.get(2),
+            bytes: r.get(3),
+            constraint: r.get(4),
         })
         .collect();
-    let sizes = client.query_one(
+    let triggers = client
+        .query(
+            "SELECT oid, tgname::text, pg_get_triggerdef(oid, true), tgenabled <> 'D'
+               FROM pg_trigger WHERE tgrelid = $1 AND NOT tgisinternal ORDER BY 2",
+            &[&oid],
+        )?
+        .iter()
+        .map(|r| TriggerDetail {
+            oid: r.get(0),
+            name: r.get(1),
+            definition: r.get(2),
+            enabled: r.get(3),
+        })
+        .collect();
+    let partitions = client
+        .query(
+            "SELECT c.oid, n.nspname::text, c.relname::text
+               FROM pg_inherits i
+               JOIN pg_class c ON c.oid = i.inhrelid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE i.inhparent = $1 AND c.relispartition
+              ORDER BY 3",
+            &[&oid],
+        )?
+        .iter()
+        .map(|r| DbObject {
+            oid: r.get(0),
+            schema: r.get(1),
+            name: r.get(2),
+            kind: ObjectKind::Table,
+        })
+        .collect();
+    let primary_key = client
+        .query(
+            "SELECT a.attname::text
+               FROM pg_index i
+               CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+               JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+              WHERE i.indrelid = $1 AND i.indisprimary
+              ORDER BY k.ord",
+            &[&oid],
+        )?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let row = client.query_one(
         "SELECT c.reltuples::bigint, pg_table_size(c.oid), pg_indexes_size(c.oid),
-                pg_total_relation_size(c.oid)
+                pg_total_relation_size(c.oid),
+                CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END,
+                CASE WHEN c.relispartition THEN
+                    (SELECT i.inhparent::regclass::text FROM pg_inherits i WHERE i.inhrelid = c.oid)
+                END,
+                CASE WHEN c.relispartition THEN pg_get_expr(c.relpartbound, c.oid) END
            FROM pg_class c WHERE c.oid = $1",
         &[&oid],
     )?;
+    let parent: Option<String> = row.get(5);
+    let bound: Option<String> = row.get(6);
     Ok(TableDetails {
         columns,
         constraints,
         indexes,
-        est_rows: sizes.get(0),
-        table_bytes: sizes.get(1),
-        index_bytes: sizes.get(2),
-        total_bytes: sizes.get(3),
+        triggers,
+        partitions,
+        primary_key,
+        partition_key: row.get(4),
+        partition_of: parent.zip(bound),
+        est_rows: row.get(0),
+        table_bytes: row.get(1),
+        index_bytes: row.get(2),
+        total_bytes: row.get(3),
     })
 }
 
@@ -411,22 +493,49 @@ mod tests {
         }
     }
 
+    fn col(name: &str, ty: &str) -> ColumnDetail {
+        ColumnDetail {
+            name: name.into(),
+            type_name: ty.into(),
+            not_null: false,
+            default: None,
+            identity: None,
+            generated: false,
+        }
+    }
+
+    fn details(columns: Vec<ColumnDetail>) -> TableDetails {
+        TableDetails {
+            columns,
+            constraints: Vec::new(),
+            indexes: Vec::new(),
+            triggers: Vec::new(),
+            partitions: Vec::new(),
+            primary_key: Vec::new(),
+            partition_key: None,
+            partition_of: None,
+            est_rows: -1,
+            table_bytes: 0,
+            index_bytes: 0,
+            total_bytes: 0,
+        }
+    }
+
     #[test]
     fn kinds_from_codes() {
         assert_eq!(ObjectKind::from_code("p"), Some(ObjectKind::Table));
         assert_eq!(ObjectKind::from_code("I"), Some(ObjectKind::Index));
         assert_eq!(ObjectKind::from_code("F"), Some(ObjectKind::Function));
+        assert_eq!(ObjectKind::from_code("T"), Some(ObjectKind::Type));
         assert_eq!(ObjectKind::from_code("c"), None);
-        assert!(ObjectKind::Sequence.ddl_from_dump());
-        assert!(!ObjectKind::View.ddl_from_dump());
     }
 
     #[test]
     fn grouping_keeps_empty_schemas_and_sorts() {
         let g = group_by_schema(
-            vec!["public".into(), "empty".into()],
+            vec![("public".into(), 1), ("empty".into(), 2)],
             vec![
-                obj("public", "z_idx", ObjectKind::Index),
+                obj("public", "z_type", ObjectKind::Type),
                 obj("public", "b", ObjectKind::Table),
                 obj("other", "v", ObjectKind::View),
                 obj("public", "a", ObjectKind::Table),
@@ -435,8 +544,9 @@ mod tests {
         let names: Vec<&str> = g.iter().map(|s| s.schema.as_str()).collect();
         assert_eq!(names, ["empty", "other", "public"]);
         assert!(g[0].objects.is_empty());
+        assert_eq!(g[0].oid, 2);
         let public: Vec<&str> = g[2].objects.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(public, ["a", "b", "z_idx"]);
+        assert_eq!(public, ["a", "b", "z_type"]);
         assert_eq!(g[2].of_kind(ObjectKind::Table).count(), 2);
     }
 
@@ -459,11 +569,59 @@ mod tests {
     }
 
     #[test]
-    fn dump_noise_is_removed() {
-        let dump = "--\n-- PostgreSQL database dump\n--\n\\restrict abc\n\nSET statement_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\n\n\nCREATE TABLE public.t (\n    id integer\n);\n\n\nALTER TABLE public.t OWNER TO u;\n\n\\unrestrict abc\n\n";
+    fn table_ddl_has_columns_constraints_indexes_and_triggers() {
+        let mut id = col("id", "integer");
+        id.not_null = true;
+        id.identity = Some("ALWAYS");
+        let mut total = col("toplam", "numeric");
+        total.not_null = true;
+        total.default = Some("0".into());
+        let mut kdv = col("kdv", "numeric");
+        kdv.generated = true;
+        kdv.default = Some("(toplam * 0.2)".into());
+        let mut d = details(vec![id, total, kdv]);
+        d.constraints = vec![
+            ConstraintDetail {
+                oid: 2,
+                name: "fiş_pkey".into(),
+                kind: "PRIMARY KEY".into(),
+                definition: "PRIMARY KEY (id)".into(),
+                local: true,
+            },
+            ConstraintDetail {
+                oid: 3,
+                name: "inherited".into(),
+                kind: "CHECK".into(),
+                definition: "CHECK (true)".into(),
+                local: false,
+            },
+        ];
+        d.indexes = vec![
+            IndexDetail {
+                oid: 4,
+                name: "fiş_pkey".into(),
+                definition: "CREATE UNIQUE INDEX ...".into(),
+                bytes: 0,
+                constraint: true,
+            },
+            IndexDetail {
+                oid: 5,
+                name: "fis_toplam".into(),
+                definition: "CREATE INDEX fis_toplam ON s.t USING btree (toplam)".into(),
+                bytes: 0,
+                constraint: false,
+            },
+        ];
+        d.triggers = vec![TriggerDetail {
+            oid: 6,
+            name: "tg".into(),
+            definition: "CREATE TRIGGER tg BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION f()"
+                .into(),
+            enabled: true,
+        }];
         assert_eq!(
-            clean_dump(dump),
-            "CREATE TABLE public.t (\n    id integer\n);\n\nALTER TABLE public.t OWNER TO u;\n"
+            table_ddl("Satış", "fiş", &d),
+            "CREATE TABLE \"Satış\".\"fiş\" (\n    \"id\" integer NOT NULL GENERATED ALWAYS AS IDENTITY,\n    \"toplam\" numeric DEFAULT 0 NOT NULL,\n    \"kdv\" numeric GENERATED ALWAYS AS ((toplam * 0.2)) STORED,\n    CONSTRAINT \"fiş_pkey\" PRIMARY KEY (id)\n);\n\nCREATE INDEX fis_toplam ON s.t USING btree (toplam);\n\nCREATE TRIGGER tg BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION f();\n"
         );
     }
 
