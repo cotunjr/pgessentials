@@ -55,10 +55,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ver = ((cargo metadata --format-version 1 --locked | ConvertFrom-Json).packages | Where-Object name -eq 'gpui_renderer_d3d11').version
-          $out = Get-ChildItem target/${{ matrix.target }}/release/build -Directory -Filter 'gpui_renderer_d3d11-*' |
-            ForEach-Object { Join-Path $_.FullName out } |
-            Where-Object { Test-Path (Join-Path $_ quad_vs.cso) } | Select-Object -First 1
+          # cargo metadata JSON has keys differing only by case, which ConvertFrom-Json rejects.
+          $m = Select-String -Path Cargo.lock -Pattern '^name = "gpui_renderer_d3d11"$' -Context 0,1
+          $ver = $m.Context.PostContext[0] -replace '^version = "(.+)"$', '$1'
+          if ($ver -notmatch '^\d+\.\d+\.\d+') { throw "gpui_renderer_d3d11 version not found in Cargo.lock" }
+          # Build-dir layout differs between cargo versions (gpui_renderer_d3d11-<hash>/out
+          # or gpui_renderer_d3d11/<hash>/out); locate the shaders themselves.
+          $out = (Get-ChildItem target/${{ matrix.target }}/release/build -Recurse -Filter quad_vs.cso |
+            Where-Object { $_.FullName -match 'gpui_renderer_d3d11' } | Select-Object -First 1).DirectoryName
+          if (-not $out) { throw "compiled gpui_renderer_d3d11 shaders not found" }
           $cso = Get-ChildItem $out -Filter *.cso
           if ($cso.Count -ne 16) { throw "expected 16 .cso files, found $($cso.Count)" }
           Compress-Archive -Path $cso.FullName -DestinationPath "dist/gpui_renderer_d3d11-$ver-shaders.zip"
