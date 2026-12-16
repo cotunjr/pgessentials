@@ -1,9 +1,10 @@
 name: ci
 
+# Not run on every push to main: the release workflow calls it before
+# building, so a version tag is what triggers the checks.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["**.md", "docs/**"]
+  workflow_call:
+  workflow_dispatch:
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
 

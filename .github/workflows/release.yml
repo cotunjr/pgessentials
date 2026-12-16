@@ -11,7 +11,11 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: ci
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
