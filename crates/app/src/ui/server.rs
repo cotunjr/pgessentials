@@ -325,6 +325,7 @@ impl MainView {
                 h_flex()
                     .id(SharedString::from(format!("session:{pid}")))
                     .role(Role::ListItem)
+                    .flex_shrink_0()
                     .aria_label(pid.to_string())
                     .aria_selected(selected)
                     .gap_2()

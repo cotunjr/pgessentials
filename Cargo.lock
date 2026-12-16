@@ -5350,7 +5350,7 @@ dependencies = [
 
 [[package]]
 name = "pgessentials"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5368,7 +5368,7 @@ dependencies = [
 
 [[package]]
 name = "pgessentials-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-channel",
  "dirs 7.0.0",

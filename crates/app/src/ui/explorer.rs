@@ -354,6 +354,7 @@ impl MainView {
                 div()
                     .id(SharedString::from(key))
                     .role(Role::TreeItem)
+                    .flex_shrink_0()
                     .aria_label(label.clone())
                     .aria_selected(sel)
                     .pl(px(8. + depth as f32 * 14.))
@@ -383,7 +384,7 @@ impl MainView {
         let theme = cx.theme();
         let heading = |t: &'static str| div().mt_2().font_weight(FontWeight::SEMIBOLD).child(t);
         let cell = |t: String, w: f32| div().w(px(w)).flex_shrink_0().truncate().child(t);
-        let mut col = v_flex().gap_0p5().text_sm();
+        let mut col = v_flex().flex_shrink_0().gap_0p5().text_sm();
         col = col.child(
             h_flex()
                 .gap_4()

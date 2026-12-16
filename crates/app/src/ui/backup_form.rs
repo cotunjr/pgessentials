@@ -144,6 +144,7 @@ impl MainView {
                         Checkbox::new(SharedString::from(format!("backup-table-{i}")))
                             .label(label)
                             .checked(f.selected.contains(key))
+                            .flex_shrink_0()
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 if let Some(f) = this.backup_form_mut() {
                                     if *checked {

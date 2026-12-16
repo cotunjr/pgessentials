@@ -679,6 +679,7 @@ impl MainView {
                 h_flex()
                     .id(SharedString::from(format!("db:{}", db.name)))
                     .role(Role::ListItem)
+                    .flex_shrink_0()
                     .aria_label(db.name.clone())
                     .aria_selected(selected)
                     .px_2()

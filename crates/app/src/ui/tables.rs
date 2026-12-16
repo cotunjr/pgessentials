@@ -464,6 +464,7 @@ impl MainView {
                 v_flex()
                     .id(SharedString::from(format!("table:{label}")))
                     .role(Role::ListItem)
+                    .flex_shrink_0()
                     .aria_label(label.clone())
                     .aria_selected(selected)
                     .px_2()

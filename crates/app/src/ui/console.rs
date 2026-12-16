@@ -502,6 +502,7 @@ impl MainView {
                 div()
                     .id(SharedString::from(format!("history:{i}")))
                     .role(Role::ListItem)
+                    .flex_shrink_0()
                     .aria_label(label.clone())
                     .px_2()
                     .py_0p5()
