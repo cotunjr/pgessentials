@@ -40,6 +40,8 @@ cargo test
 PGESSENTIALS_TEST_URL="host=127.0.0.1 port=5432 user=postgres dbname=postgres" cargo test -p pgessentials-core --test integration
 ```
 
+Windows release derlemeleri, yalnız Windows'ta çalışan `fxc.exe` ile derlenmiş D3D11 shader'larını gömer. macOS veya Linux'tan çapraz derleme için (`cargo xwin build --release`) bir sürümdeki `gpui_renderer_d3d11-<sürüm>-shaders.zip` dosyasını açın (sürüm, `Cargo.lock` içindeki `gpui_renderer_d3d11` ile aynı olmalı) ve `GPUI_SHADERS_DIR` değişkenine o klasörü verin.
+
 ## Kendi derlemeniz
 
 Ürünler, depoyu çatallamadan kendi markalı derlemelerini çıkarabilir: `pgessentials` crate'ine bir git etiketi üzerinden bağımlı olup bir `Profile` verin. `ConnectionDefaults::password` maskeli parola alanını doldurur (yalnız bellekte, kaydedilmez); `auto_connect(true)` pencere açılır açılmaz varsayılanlara bağlanır; `tool_dirs` istemci araç klasörü ekler (ör. programla birlikte dağıtılan araçlar).

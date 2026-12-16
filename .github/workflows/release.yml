@@ -49,6 +49,19 @@ jobs:
           $name = "pgessentials-${{ github.ref_name }}-${{ matrix.name }}"
           New-Item -ItemType Directory dist | Out-Null
           Compress-Archive -Path target/${{ matrix.target }}/release/pgessentials.exe, README.md, LICENSE-MIT, LICENSE-APACHE -DestinationPath "dist/$name.zip"
+      # fxc.exe runs only on Windows; cross-builds (cargo-xwin) of downstream
+      # profiles take these precompiled shaders through GPUI_SHADERS_DIR.
+      - name: D3D11 shaders for cross-builds
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = ((cargo metadata --format-version 1 --locked | ConvertFrom-Json).packages | Where-Object name -eq 'gpui_renderer_d3d11').version
+          $out = Get-ChildItem target/${{ matrix.target }}/release/build -Directory -Filter 'gpui_renderer_d3d11-*' |
+            ForEach-Object { Join-Path $_.FullName out } |
+            Where-Object { Test-Path (Join-Path $_ quad_vs.cso) } | Select-Object -First 1
+          $cso = Get-ChildItem $out -Filter *.cso
+          if ($cso.Count -ne 16) { throw "expected 16 .cso files, found $($cso.Count)" }
+          Compress-Archive -Path $cso.FullName -DestinationPath "dist/gpui_renderer_d3d11-$ver-shaders.zip"
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |

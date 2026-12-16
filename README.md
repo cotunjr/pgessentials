@@ -40,6 +40,8 @@ cargo test
 PGESSENTIALS_TEST_URL="host=127.0.0.1 port=5432 user=postgres dbname=postgres" cargo test -p pgessentials-core --test integration
 ```
 
+Windows release builds embed D3D11 shaders compiled by `fxc.exe`, which runs only on Windows. To cross-compile from macOS or Linux (`cargo xwin build --release`), unpack `gpui_renderer_d3d11-<version>-shaders.zip` from a release (the version must match `gpui_renderer_d3d11` in your `Cargo.lock`) and set `GPUI_SHADERS_DIR` to that folder.
+
 ## Your own build
 
 Products can ship a branded build without forking: depend on the `pgessentials` crate through a git tag and pass a `Profile`. `ConnectionDefaults::password` pre-fills the masked password field (memory only, never saved); `auto_connect(true)` connects to the defaults as soon as the window opens; `tool_dirs` adds client tool folders, e.g. tools shipped next to your program.
