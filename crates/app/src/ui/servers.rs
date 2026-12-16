@@ -32,7 +32,7 @@ fn ssl_index(mode: SslMode) -> IndexPath {
 impl ServersUi {
     pub(crate) fn new(
         config: &Config,
-        default_ssl: SslMode,
+        ssl_mode: SslMode,
         window: &mut Window,
         cx: &mut Context<MainView>,
         subs: &mut Vec<Subscription>,
@@ -40,7 +40,6 @@ impl ServersUi {
         let names: Vec<String> = config.servers.iter().map(|s| s.name.clone()).collect();
         let select = cx.new(|cx| SelectState::new(names, None, window, cx));
         let name = cx.new(|cx| InputState::new(window, cx));
-        let ssl_mode = config.ssl.unwrap_or(default_ssl);
         let ssl =
             cx.new(|cx| SelectState::new(ssl_labels(), Some(ssl_index(ssl_mode)), window, cx));
         subs.push(cx.subscribe_in(

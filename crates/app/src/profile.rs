@@ -1,5 +1,6 @@
 //! The extension API: everything a downstream build can customise.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,13 +13,28 @@ use pgessentials_core::console::SqlRule;
 pub type BackupDirFn = Arc<dyn Fn(&mut postgres::Client, &str) -> Option<PathBuf> + Send + Sync>;
 
 /// Values that pre-fill the connection form.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionDefaults {
     pub host: String,
     /// `None` uses the discovered port (Windows registry), else 5432.
     pub port: Option<u16>,
     pub user: String,
     pub database: String,
+    /// Pre-filled into the masked password field. Kept in memory only, never
+    /// saved or logged.
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for ConnectionDefaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionDefaults")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("database", &self.database)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 impl Default for ConnectionDefaults {
@@ -28,6 +44,7 @@ impl Default for ConnectionDefaults {
             port: None,
             user: "postgres".into(),
             database: "postgres".into(),
+            password: None,
         }
     }
 }
@@ -40,6 +57,8 @@ pub struct Profile {
     pub(crate) app_id: String,
     pub(crate) icon_png: Option<Arc<[u8]>>,
     pub(crate) connection_defaults: ConnectionDefaults,
+    pub(crate) auto_connect: bool,
+    pub(crate) tool_dirs: Vec<PathBuf>,
     pub(crate) backup_dir: Option<PathBuf>,
     pub(crate) backup_dir_fn: Option<BackupDirFn>,
     pub(crate) backup_prefix: String,
@@ -56,6 +75,8 @@ impl Default for Profile {
             app_id: "pgessentials".into(),
             icon_png: None,
             connection_defaults: ConnectionDefaults::default(),
+            auto_connect: false,
+            tool_dirs: Vec::new(),
             backup_dir: None,
             backup_dir_fn: None,
             backup_prefix: "pgessentials".into(),
@@ -92,6 +113,25 @@ impl Profile {
 
     pub fn connection_defaults(mut self, defaults: ConnectionDefaults) -> Self {
         self.connection_defaults = defaults;
+        self
+    }
+
+    /// Connect as soon as the window opens. The form is then filled from
+    /// [`ConnectionDefaults`] and the profile SSL mode instead of the values
+    /// remembered from the last session.
+    pub fn auto_connect(mut self, on: bool) -> Self {
+        self.auto_connect = on;
+        self
+    }
+
+    /// Client tool folders (holding `pg_dump`, `psql`, `pg_restore`) searched
+    /// before the standard locations, e.g. tools shipped next to the program.
+    pub fn tool_dirs<I, P>(mut self, dirs: I) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: Into<PathBuf>,
+    {
+        self.tool_dirs = dirs.into_iter().map(Into::into).collect();
         self
     }
 

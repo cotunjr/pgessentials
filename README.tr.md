@@ -42,7 +42,7 @@ PGESSENTIALS_TEST_URL="host=127.0.0.1 port=5432 user=postgres dbname=postgres" c
 
 ## Kendi derlemeniz
 
-Ürünler, depoyu çatallamadan kendi markalı derlemelerini çıkarabilir: `pgessentials` crate'ine bir git etiketi üzerinden bağımlı olup bir `Profile` verin.
+Ürünler, depoyu çatallamadan kendi markalı derlemelerini çıkarabilir: `pgessentials` crate'ine bir git etiketi üzerinden bağımlı olup bir `Profile` verin. `ConnectionDefaults::password` maskeli parola alanını doldurur (yalnız bellekte, kaydedilmez); `auto_connect(true)` pencere açılır açılmaz varsayılanlara bağlanır; `tool_dirs` istemci araç klasörü ekler (ör. programla birlikte dağıtılan araçlar).
 
 ```rust
 use pgessentials::{ConnectionDefaults, Profile, SqlRule, Text};
@@ -55,6 +55,8 @@ fn main() {
             .connection_defaults(ConnectionDefaults { port: Some(5433), ..Default::default() })
             .backup_prefix("mytool")
             .guarded_processes(["MyApp.exe"])
+            .tool_dirs(["pg/bin"])
+            .auto_connect(true)
             .ssl_mode(pgessentials::SslMode::Require)
             .sql_rules([SqlRule::forbid_prefix(&["TRUNCATE"], Text::new("TRUNCATE is disabled.", "TRUNCATE kapalı."))]),
     );

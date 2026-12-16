@@ -168,21 +168,32 @@ impl MainView {
         crate::i18n::apply_component_locale(lang);
 
         let d = &profile.connection_defaults;
-        let port = config
-            .port
+        // Auto-connect targets the profile's server, not the last session's.
+        let remembered = (!profile.auto_connect).then_some(&config);
+        let port = remembered
+            .and_then(|c| c.port)
             .or(d.port)
             .unwrap_or_else(|| discovery::discover_ports()[0]);
-        let host_v = config.host.clone().unwrap_or_else(|| d.host.clone());
-        let user_v = config.user.clone().unwrap_or_else(|| d.user.clone());
-        let db_v = config
-            .database
-            .clone()
+        let host_v = remembered
+            .and_then(|c| c.host.clone())
+            .unwrap_or_else(|| d.host.clone());
+        let user_v = remembered
+            .and_then(|c| c.user.clone())
+            .unwrap_or_else(|| d.user.clone());
+        let db_v = remembered
+            .and_then(|c| c.database.clone())
             .unwrap_or_else(|| d.database.clone());
+        let ssl_mode = remembered.and_then(|c| c.ssl).unwrap_or(profile.ssl_mode);
+        let password_v = d.password.clone().unwrap_or_default();
 
         let host = cx.new(|cx| InputState::new(window, cx).default_value(host_v));
         let port = cx.new(|cx| InputState::new(window, cx).default_value(port.to_string()));
         let user = cx.new(|cx| InputState::new(window, cx).default_value(user_v));
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(password_v)
+        });
         let database = cx.new(|cx| InputState::new(window, cx).default_value(db_v));
         let tools_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
 
@@ -210,7 +221,7 @@ impl MainView {
             },
         ));
 
-        let servers = servers::ServersUi::new(&config, profile.ssl_mode, window, cx, &mut subs);
+        let servers = servers::ServersUi::new(&config, ssl_mode, window, cx, &mut subs);
         let mut this = Self {
             profile,
             lang,
@@ -243,6 +254,9 @@ impl MainView {
             _subs: subs,
         };
         this.discover_tools(window, cx);
+        if this.profile.auto_connect {
+            this.connect(window, cx);
+        }
         this
     }
 
@@ -284,11 +298,17 @@ impl MainView {
     }
 
     fn discover_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let extra = self.config.tools_dir.clone();
+        let extra: Vec<PathBuf> = self
+            .config
+            .tools_dir
+            .iter()
+            .chain(&self.profile.tool_dirs)
+            .cloned()
+            .collect();
         cx.spawn_in(window, async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { discovery::discover_tools(extra.as_deref()) })
+                .spawn(async move { discovery::discover_tools(&extra) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 log::info(SOURCE, "TOOLS_DISCOVERED")
@@ -331,7 +351,7 @@ impl MainView {
             let probe_dir = dir.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { discovery::discover_tools(Some(&probe_dir)) })
+                .spawn(async move { discovery::discover_tools(std::slice::from_ref(&probe_dir)) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 let pos = found

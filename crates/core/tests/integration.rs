@@ -58,7 +58,7 @@ fn wrong_database_is_typed_error() {
 fn tools_for(p: &ConnParams) -> ClientTools {
     let mut c = p.connect().unwrap();
     let major = pgessentials_core::conn::server_major(&mut c).unwrap();
-    discovery::discover_tools(None)
+    discovery::discover_tools(&[])
         .into_iter()
         .find(|t| t.supports_server(major))
         .expect("client tools at least as new as the server")

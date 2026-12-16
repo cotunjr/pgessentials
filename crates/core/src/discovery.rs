@@ -125,13 +125,11 @@ fn probe(bin_dir: &Path) -> Option<ClientTools> {
     })
 }
 
-/// All client tool installations found, newest first. `extra` (e.g. a
-/// folder chosen earlier by the user) is probed first.
-pub fn discover_tools(extra: Option<&Path>) -> Vec<ClientTools> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(e) = extra {
-        dirs.push(e.to_path_buf());
-    }
+/// All client tool installations found, newest first. `extra` folders (e.g.
+/// one chosen earlier by the user, or tools shipped with the program) are
+/// probed first.
+pub fn discover_tools(extra: &[PathBuf]) -> Vec<ClientTools> {
+    let mut dirs: Vec<PathBuf> = extra.to_vec();
     dirs.extend(registry::installation_bin_dirs());
     for p in candidate_patterns() {
         dirs.extend(expand_pattern(&p));
